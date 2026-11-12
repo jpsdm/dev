@@ -7,6 +7,7 @@ mod runtime;
 mod screenshot;
 mod setup;
 mod tools;
+mod ui;
 mod update;
 mod util;
 mod workspace;
@@ -35,6 +36,7 @@ pub const WORKSPACE_SUMMARY: &[(&str, &str)] = &[
     ("scratch", "Create a dated scratch folder"),
     ("import", "Clone github:/gitlab: repos (--all for a user)"),
     ("sync", "Fast-forward imported repos"),
+    ("code", "Open a project or repo in VS Code"),
     ("clean", "Remove gitignored files from idle repos"),
     ("auto-clean", "Turn automatic cleanup on or off"),
 ];
@@ -63,6 +65,9 @@ struct Cli {
     /// Show more about what dev is doing
     #[arg(long, global = true)]
     verbose: bool,
+    /// No colours (same as NO_COLOR=1)
+    #[arg(long, global = true)]
+    no_color: bool,
     /// Print the version
     #[arg(short = 'V', long = "version")]
     version: bool,
@@ -403,7 +408,21 @@ enum TasksCmd {
     Info { task: String },
 }
 
+/// The command tree is large; Windows gives the main thread only 1 MiB of stack, so dev runs on
+/// a thread with 16 MiB.
 fn main() {
+    let worker = std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(real_main);
+    match worker {
+        Ok(h) => {
+            if h.join().is_err() {
+                std::process::exit(101);
+            }
+        }
+        Err(_) => real_main(),
+    }
+}
+
+fn real_main() {
     let raw: Vec<String> = std::env::args().collect();
     // `--screenshot FILE` draws the program's screen into a picture and exits.
     if let Some(i) = raw.iter().position(|a| a == "--screenshot") {
@@ -440,6 +459,12 @@ fn main() {
     if cli.yes {
         std::env::set_var("DEV_YES", "1");
     }
+    if cli.quiet {
+        std::env::set_var("DEV_QUIET", "1");
+    }
+    if cli.no_color {
+        ui::disable_color();
+    }
     if let Some(d) = &cli.cd {
         if let Err(e) = std::env::set_current_dir(d) {
             std::process::exit(report(&format!("cannot change to {}: {}", d.display(), e)));
@@ -466,9 +491,9 @@ fn main() {
 }
 
 fn report(msg: &str) -> i32 {
-    eprintln!("{} ERROR {}", NAME, msg);
+    ui::error(msg);
     if !verbose() {
-        eprintln!("{} ERROR Run with --verbose or DEV_VERBOSE=1 for more information", NAME);
+        ui::error(&ui::dim("Run with --verbose or DEV_VERBOSE=1 for more information"));
     }
     1
 }
@@ -514,18 +539,23 @@ fn save_home_var(tool: &str, version: &str, always: bool, quiet: bool) {
         }
         return;
     }
+    let spin = ui::Spinner::transient(format!("saving {} in your Windows environment variables", ui::bold(var)));
     match setup::windows_set_global_home(tool, var, &home) {
         Ok(()) => {
+            spin.clear();
             if !quiet {
-                info(format!(
+                ui::success(&format!(
                     "{}={} saved in your user environment variables (with {} on PATH); open a new terminal",
-                    var,
-                    home.display(),
+                    ui::bold(var),
+                    ui::code(home.display().to_string()),
                     setup::home_path_entry(var)
                 ));
             }
         }
-        Err(e) => warn(format!("could not save {} in the user environment: {}", var, e)),
+        Err(e) => {
+            spin.clear();
+            warn(format!("could not save {} in the user environment: {}", var, e))
+        }
     }
 }
 
@@ -791,7 +821,7 @@ fn dispatch(cli: Cli) -> Res<i32> {
                 let v = match tools::resolve(&t, &req, !force) {
                     Ok(v) => v,
                     Err(e) => {
-                        eprintln!("{} ERROR {}", NAME, e);
+                        crate::ui::error(&e);
                         failed += 1;
                         continue;
                     }
@@ -811,12 +841,12 @@ fn dispatch(cli: Cli) -> Res<i32> {
                 match tools::install(&t, &v, force, verbose()) {
                     Ok(_) => {
                         if !quiet {
-                            info(format!("{}@{} ✓ installed", t, v));
+                            crate::ui::success(&format!("{} installed", crate::ui::tv(&t, &v)));
                         }
                         save_home_var(&t, &v, false, quiet);
                     }
                     Err(e) => {
-                        eprintln!("{} ERROR {}@{}: {}", NAME, t, v, e);
+                        crate::ui::error(&format!("{}@{}: {}", t, v, e));
                         failed += 1;
                     }
                 }
@@ -987,18 +1017,18 @@ fn dispatch(cli: Cli) -> Res<i32> {
                     }
                 };
                 if versions.is_empty() {
-                    eprintln!("{} ERROR {} is not installed", NAME, t);
+                    crate::ui::error(&format!("{} is not installed", t));
                     failed += 1;
                 }
                 for v in versions {
                     match tools::uninstall(&t, &v) {
                         Ok(()) => {
                             if !quiet {
-                                info(format!("{}@{} ✓ uninstalled", t, v));
+                                crate::ui::success(&format!("{} uninstalled", crate::ui::tv(&t, &v)));
                             }
                         }
                         Err(e) => {
-                            eprintln!("{} ERROR {}", NAME, e);
+                            crate::ui::error(&e);
                             failed += 1;
                         }
                     }
@@ -1031,7 +1061,7 @@ fn dispatch(cli: Cli) -> Res<i32> {
                 let newest = match tools::resolve(&a.tool, &a.request, false) {
                     Ok(v) => v,
                     Err(e) => {
-                        eprintln!("{} ERROR {}", NAME, e);
+                        crate::ui::error(&e);
                         failed += 1;
                         continue;
                     }
@@ -1045,7 +1075,7 @@ fn dispatch(cli: Cli) -> Res<i32> {
                 }
                 tools::install(&a.tool, &newest, false, verbose())?;
                 if !quiet {
-                    info(format!("{}@{} ✓ installed", a.tool, newest));
+                    crate::ui::success(&format!("{} installed", crate::ui::tv(&a.tool, &newest)));
                 }
             }
             Ok(if failed > 0 { 1 } else { 0 })
@@ -1066,7 +1096,7 @@ fn dispatch(cli: Cli) -> Res<i32> {
                 if !tools::is_installed(&t, &v) {
                     tools::install(&t, &v, false, verbose())?;
                     if !quiet {
-                        info(format!("{}@{} ✓ installed", t, v));
+                        crate::ui::success(&format!("{} installed", crate::ui::tv(&t, &v)));
                     }
                 }
                 let written = if pin { v.clone() } else { req.clone() };
@@ -1431,7 +1461,7 @@ fn prune(dry_run: bool, quiet: bool) -> Res<i32> {
         } else {
             remove_path(&p)?;
             if !quiet {
-                info(format!("{}@{} ✓ removed", t, v));
+                crate::ui::success(&format!("{} removed", crate::ui::tv(&t, &v)));
             }
         }
         removed += 1;
@@ -1503,7 +1533,7 @@ fn run_task(task: Option<String>, args: Vec<String>, dry_run: bool, quiet: bool)
             let st = runtime::run_shell(&line, &v, &paths, &dir)?;
             if !st.success() {
                 let code = st.code().unwrap_or(1);
-                eprintln!("{} ERROR task {} failed (exit code {})", NAME, n, code);
+                crate::ui::error(&format!("task {} failed (exit code {})", n, code));
                 return Ok(code);
             }
         }

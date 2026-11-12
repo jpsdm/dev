@@ -214,9 +214,9 @@ pub fn maybe_notify() {
     let _ = write_file(&state_file(), &serde_json::json!({ "checked": now_secs(), "latest": latest }).to_string());
     if !latest.is_empty() && is_newer(&latest) {
         eprintln!();
-        warn(format!("dev version {} available", latest));
+        warn(format!("dev version {} available", crate::ui::green(crate::ui::bold(&latest))));
         if self_update_available() {
-            warn("To update, run dev self-update");
+            warn(format!("To update, run {}", crate::ui::code("dev self-update")));
         } else {
             warn("self-update is disabled for this install; update dev the same way you installed it");
         }
@@ -288,8 +288,13 @@ pub fn self_update(a: SelfUpdateArgs) -> Res<i32> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = me.parent().ok_or("cannot find dev's folder")?.to_path_buf();
     let tmp = dir.join(format!(".{}.download", name));
-    info(format!("self-update downloading release {}", rel.version));
-    download(&url, &tmp)?;
+    let spin = crate::ui::Spinner::start(format!("downloading dev {}", crate::ui::bold(&rel.version)));
+    spin.watch_file(tmp.clone(), if crate::ui::spinners() { crate::util::content_length(&url) } else { None });
+    if let Err(e) = download(&url, &tmp) {
+        spin.fail("self-update download failed");
+        return Err(e);
+    }
+    spin.clear();
     if let Some((_, sums_url)) = rel.assets.iter().find(|(n, _)| n == "SHA256SUMS.txt") {
         let sums = http_get(sums_url, Some("GITHUB_TOKEN"))?;
         let want = sums
@@ -308,7 +313,7 @@ pub fn self_update(a: SelfUpdateArgs) -> Res<i32> {
         }
     }
     replace_self(&me, &tmp)?;
-    info(format!("dev updated {} → {}", VERSION, rel.version));
+    crate::ui::success(&format!("dev updated {} → {}", VERSION, crate::ui::bold(&rel.version)));
     Ok(0)
 }
 

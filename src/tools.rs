@@ -168,6 +168,7 @@ pub fn remote_versions(tool: &str) -> Res<Vec<String>> {
             return Ok(v);
         }
     }
+    let _spin = crate::ui::Spinner::transient(format!("fetching the versions of {}", crate::ui::bold(tool)));
     let mut list: Vec<String> = match &backend {
         Backend::Node => {
             let text = http_get("https://nodejs.org/dist/index.json", None)?;
@@ -358,9 +359,18 @@ pub fn install(tool: &str, version: &str, force: bool, verbose_out: bool) -> Res
             ))
         }
     };
-    info(format!("{}@{} downloading {}", tool, version, url));
+    let label = crate::ui::tv(tool, version);
+    if verbose_out {
+        info(format!("{} downloading {}", label, url));
+    }
+    let spin = crate::ui::Spinner::start(format!("{} downloading {}", label, crate::ui::dim(&file_name)));
     let dl = cache_dir().join("downloads").join(&file_name);
-    download(&url, &dl)?;
+    spin.watch_file(dl.clone(), if crate::ui::spinners() { content_length(&url) } else { None });
+    if let Err(e) = download(&url, &dl) {
+        spin.fail(format!("{} download failed", label));
+        return Err(e);
+    }
+    spin.set_message(format!("{} checking the download", label));
     if let Some(want) = &checksum {
         let got = sha256_file(&dl)?;
         if !got.eq_ignore_ascii_case(want) {
@@ -404,10 +414,11 @@ pub fn install(tool: &str, version: &str, force: bool, verbose_out: bool) -> Res
         fs::copy(&dl, tmp.join(&name)).map_err(|e| e.to_string())?;
         make_executable(&tmp.join(&name));
     } else {
-        if verbose_out {
-            info(format!("{}@{} unpacking {}", tool, version, file_name));
+        spin.set_message(format!("{} unpacking {}", label, crate::ui::dim(&file_name)));
+        if let Err(e) = extract(&dl, &tmp) {
+            spin.fail(format!("{} could not be unpacked", label));
+            return Err(e);
         }
-        extract(&dl, &tmp)?;
     }
     // Most archives hold one top folder (node-v24-win-x64/, go/): lift its contents up.
     let entries: Vec<_> = fs::read_dir(&tmp).map_err(|e| e.to_string())?.flatten().collect();
@@ -417,15 +428,18 @@ pub fn install(tool: &str, version: &str, force: bool, verbose_out: bool) -> Res
     fs::rename(&src, &dest).map_err(|e| format!("could not move install into place: {}", e))?;
     let _ = remove_path(&tmp);
     if backend == Backend::Python {
+        spin.set_message(format!("{} setting up pip", label));
         python_after_install(&dest);
     }
     write_file(&dest.join(".dev-complete"), &now_secs().to_string())?;
     remember_tool_name(tool);
     // A new JDK gets the certificates already added with `dev add cacert`.
     if backend == Backend::Java {
+        spin.set_message(format!("{} adding saved certificates", label));
         crate::certs::auto_apply(&java_home(&dest), version);
     }
     let _ = fs::remove_file(&dl);
+    spin.clear();
     Ok(dest)
 }
 
@@ -1197,16 +1211,28 @@ fn cargo_binstall_quickinstall() -> bool {
 }
 
 /// Runs an installer; returns its exit code.
+/// Its output is kept back (under the spinner) and shown only when it fails; --verbose shows it live.
 fn run_installer(mut cmd: std::process::Command, dest: &Path, label: &str) -> Res<i32> {
     use std::process::Stdio;
     cmd.current_dir(dest).stdin(Stdio::null());
-    if !verbose() {
-        cmd.stdout(Stdio::null());
+    if verbose() {
+        let status = cmd.status().map_err(|e| format!("could not start the {} installer: {}", label, e))?;
+        return Ok(if status.success() { 0 } else { status.code().unwrap_or(1) });
     }
-    let status = cmd
-        .status()
+    let out = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
         .map_err(|e| format!("could not start the {} installer: {}", label, e))?;
-    Ok(if status.success() { 0 } else { status.code().unwrap_or(1) })
+    if out.status.success() {
+        return Ok(0);
+    }
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    for l in &lines[lines.len().saturating_sub(25)..] {
+        crate::ui::line(&format!("  {}", crate::ui::dim(l)));
+    }
+    Ok(out.status.code().unwrap_or(1))
 }
 
 fn failed(tool: &str, version: &str, code: i32) -> Res<()> {
@@ -1214,8 +1240,17 @@ fn failed(tool: &str, version: &str, code: i32) -> Res<()> {
 }
 
 fn run_package_manager(tool: &str, version: &str, backend: &Backend, dest: &Path) -> Res<()> {
+    let spin = crate::ui::Spinner::start(format!("{} installing with {}", crate::ui::tv(tool, version), backend.label()));
+    let r = run_package_manager_inner(tool, version, backend, dest);
+    match &r {
+        Ok(()) => spin.clear(),
+        Err(_) => spin.fail(format!("{} could not be installed", crate::ui::tv(tool, version))),
+    }
+    r
+}
+
+fn run_package_manager_inner(tool: &str, version: &str, backend: &Backend, dest: &Path) -> Res<()> {
     use std::process::Command;
-    info(format!("{}@{} installing with {}", tool, version, backend.label()));
     match backend {
         Backend::Npm(pkg) => {
             // npm install -g <pkg@ver> --prefix <dir>, NPM_CONFIG_UPDATE_NOTIFIER=false (0x14375978a..0x143759ac1).

@@ -15,6 +15,36 @@ addresses in `.rdata`. "estimated" means it was looked for and not found in the 
 | Error line format | `dev ERROR <message>` then `dev ERROR Run with --verbose or DEV_VERBOSE=1 for more information` | hint string at `0x14c71e690`; prefix built at runtime (estimated) |
 | CRT entry | `entry 0x14a7596e0` → `0x14a759560` → `0x147413d00` | Ghidra |
 
+## Terminal output: colours and spinners
+
+Decompiled with Ghidra (native_function_pseudocode) and Rizin; addresses are in the original.
+
+| Rule | Value | Source |
+|---|---|---|
+| Colour decision | returns yes / no / undecided, in this order: | `FUN_148cc9760` (a lazy static, pointer at `0x14e93e588`, used at `0x145421e90`) |
+| 1. `CLICOLOR_FORCE` | set to anything except `"0"` (an empty value counts) → colours forced on | `FUN_148cc4670` (cached at `0x14e93e208`); checked first again at `0x145421e90` |
+| 2. `NO_COLOR` | set and not empty → no colours | `FUN_148cc9c50` (cached at `0x14e93e5a8`) |
+| 3. `MISE_COLOR` (dev: `DEV_COLOR`) | a "false" value → no colours; a "true" value doesn't force them | `FUN_148cb22b0("MISE_COLOR", 10)` |
+| "false" values | lower-cased value is `0`, `n`, `no`, `off` or `false` | `FUN_148cb22b0` (lower-cases with `FUN_14007c920`, compares by length 1/2/3/5) |
+| 4. `CLICOLOR` | unset → undecided; `"0"` → no colours; anything else → yes | `FUN_148cc9760` (`cmp byte [rsi], 0x30` at `0x148cc97f3`) |
+| What "no" does | turns colours off (`mov byte [0x14e93392c], 0` at `0x145422b86`); yes/undecided keep the terminal check | `0x145421ecd` → `0x145422b78` |
+| dev additions | `DEV_COLOR=always` forces, `never` = false; `TERM=dumb` and `--no-color` turn them off | dev |
+| Spinner table | name, frames, frame time per entry: `bounce` 200 ms, `arc` 200 ms, `box_bounce` … | `FUN_1420877a0` (771 lines; `arc` stored at `0x14208816c`–`0x1420881c7`) |
+| Spinner frames | `◜ ◠ ◝ ◞ ◡ ◟` ("arc", 6 frames) | frames `0x14aff67d0`, slices `0x14aff67e8`–`0x14aff6848` |
+| Frame time | **200 ms** (`mov qword [rbp+0x1b0], 0xc8`) | `0x1420881c7` in `FUN_1420877a0` |
+| Progress line | `{{ prefix }} {{ message \| flex_fill }} {% if total %}{{ bytes(total=false, hide_complete=true) }} {{ eta(hide_complete=true) }} {{ progress_bar(width=20, hide_complete=true) }} {% endif %}{{ spinner(name="arc") }}` → dev draws `dev <message> <bytes> <time left> [bar] <spinner>`; without a total only the bytes; when complete they hide | template `0x14c8963ae`, built in `FUN_1487ca0f0` |
+| Progress bar | width 20; fill `=`, head `>`, empty ` `, left `[`, right `]` | width from the template; characters `FUN_1420a5aa0` (bytes 0x3d, 0x3e, 0x20, 0x5b, 0x5d) |
+| Download total | dev asks the size first with a HEAD request (`curl -sSIL`, Content-Length of the last answer) | estimated (dev downloads with curl) |
+| Status symbols and colours | `✔` green (colour 2), `⚠` yellow (3), `✗` red (1) | strings `0x14aff7d88`; styles `mov rax, 0xff00000002` at `0x142095c3c`, `0xff00000003` at `0x142095cce`, `0xff00000001` at `0x142095adf` (jump table `FUN_1420959a0`) |
+| Other spinner sets in the binary | `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏` (`0x14aff61a0`), `⣾⣽⣻⢿⡿⣟⣯⣷` (`0x14aff6108`), `▖▘▝▗` (`0x14aff6848`), `✶✸✹✺✷` (`0x14aff6898`) | not used by dev |
+| Width | `COLUMNS`, else the console's own width, else 80 | `COLUMNS` / `MISE_TERM_WIDTH` names at `0x14c901c18` |
+| Spinner only on a terminal | yes; not with `CI`, `TERM=dumb` or `DEV_PROGRESS=0` | estimated (the original has `MISE_FORCE_PROGRESS`, `0x14c901c18`) |
+| Old Windows console | ASCII frames `\| / - \`, symbols `√ ! ×` unless Windows Terminal / VS Code / mintty is detected (`WT_SESSION`, `TERM_PROGRAM`, `TERM`, `ConEmuANSI`, `VSCODE_PID`) or `DEV_UNICODE=1` | estimated |
+| Windows escape codes | `ENABLE_VIRTUAL_TERMINAL_PROCESSING` (0x0004) turned on for stderr/stdout | Windows console API |
+| Package installer output | kept back under the spinner; its last 25 lines are shown only if it fails (`--verbose` shows it live) | estimated |
+| Other colours | `dev` bold magenta, `WARN` bold yellow, `ERROR` bold red, tools bold cyan + `@version` cyan, commands/paths bold blue, details dim | estimated (look) |
+| Binary name fallback | `__MISE_BIN`, else `"mise"` (dev: `dev`) | `FUN_148cc9990` |
+
 ## Version line
 
 `<version> <os>-<arch> (<build date>)`, e.g. `2026.11.3 windows-x64 (2026-11-06)`.
@@ -299,3 +329,8 @@ exits with the task's code. With no task, runs `default` (help of `mise run`).
 | Activity | newest of: last `dev ws` use, newest non-ignored file, `.git` index/HEAD | estimated |
 | Import sources | `https://…`, `git@…`, `github:o/r`, `gitlab:g/…/r`, `gh:`, `gl:`; `--all` imports a user's/group's repos | person's request |
 | Tokens | `GITHUB_TOKEN`, `GITLAB_TOKEN` | estimated |
+| After a clone | asks `Open <name> in VS Code? [Y/n]` on a terminal (default yes); off a terminal prints `dev ws code <name>`; `--code` opens, `--no-code` / `DEV_WS_OPEN_CODE=never` skips | person's request (round 9) |
+| `dev ws code <name>` matching | exact name or key → one; else entries whose path ends with `/<name>` or whose last folder is `<name>` (any case); else entries containing it | estimated |
+| Several matches | numbered list `N) name [kind]  path`, then `Which one? [1-N, Enter cancels]`; no terminal → error naming the full names | person's request (round 9) |
+| VS Code lookup | `DEV_VSCODE`, `code`, `code-insiders` on PATH, then `%LOCALAPPDATA%\Programs\Microsoft VS Code\bin\code.cmd`, `%ProgramFiles%\…`, `/Applications/Visual Studio Code.app/…/bin/code`, `/usr/bin/code`, `/snap/bin/code` | estimated |
+| VS Code arguments | `--new-window <dir>` (or `--reuse-window` with `-r`); `.cmd` started through `cmd.exe /D /C` | estimated |

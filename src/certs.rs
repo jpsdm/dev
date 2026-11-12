@@ -245,7 +245,7 @@ pub fn add_cacert(path: &Path, selectors: &[String], all: bool, quiet: bool) -> 
     let javas = select_javas(selectors, all)?;
     let items = store_certs(&files)?;
     if !quiet {
-        info(format!(
+        crate::ui::success(&format!(
             "{} certificate{} saved in {}",
             items.len(),
             if items.len() == 1 { "" } else { "s" },
@@ -255,14 +255,27 @@ pub fn add_cacert(path: &Path, selectors: &[String], all: bool, quiet: bool) -> 
     let mut failed = 0;
     for v in &javas {
         let home = tools::java_home(&tools::install_path("java", v));
+        let spin = crate::ui::Spinner::transient(format!("{} adding certificates with keytool", crate::ui::tv("java", v)));
         match import_into(&home, &items) {
             Ok(c) => {
                 failed += c.failed;
-                if !quiet {
-                    info(format!("java@{}: {} added, {} replaced{}", v, c.added, c.replaced, if c.failed > 0 { format!(", {} failed", c.failed) } else { String::new() }));
+                let text = format!(
+                    "{}: {} added, {} replaced{}",
+                    crate::ui::tv("java", v),
+                    c.added,
+                    c.replaced,
+                    if c.failed > 0 { format!(", {} failed", c.failed) } else { String::new() }
+                );
+                if c.failed > 0 {
+                    spin.fail(text);
+                } else if quiet {
+                    spin.clear();
+                } else {
+                    spin.ok(text);
                 }
             }
             Err(e) => {
+                spin.clear();
                 failed += 1;
                 warn(format!("java@{}: {}", v, e));
             }
@@ -282,7 +295,7 @@ pub fn auto_apply(java_home: &Path, version: &str) {
         return;
     }
     match import_into(java_home, &items) {
-        Ok(c) => info(format!("java@{}: {} certificate{} from {} added", version, c.added + c.replaced, if c.added + c.replaced == 1 { "" } else { "s" }, display_path(&certs_dir()))),
+        Ok(c) => crate::ui::success(&format!("{}: {} certificate{} from {} added", crate::ui::tv("java", version), c.added + c.replaced, if c.added + c.replaced == 1 { "" } else { "s" }, display_path(&certs_dir()))),
         Err(e) => warn(format!("java@{}: could not add the saved certificates: {}", version, e)),
     }
 }

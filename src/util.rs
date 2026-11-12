@@ -357,6 +357,26 @@ pub fn http_get_accept(url: &str, accept: &str) -> Res<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// The size a download will have (Content-Length of the last answer after redirects), asked with
+/// a short HEAD request; None when the server doesn't say.
+pub fn content_length(url: &str) -> Option<u64> {
+    let out = Command::new(curl_program())
+        .args(["-sSIL", "--max-time", "10", "-A", "dev-cli"])
+        .arg(url)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.trim().eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<u64>().ok()).flatten()
+        })
+        .last()
+}
+
 pub fn download(url: &str, dest: &Path) -> Res<()> {
     if let Some(p) = dest.parent() {
         fs::create_dir_all(p).map_err(|e| e.to_string())?;
@@ -471,7 +491,7 @@ pub fn confirm(question: &str, default: bool) -> bool {
     if !std::io::stdin().is_terminal() {
         return default;
     }
-    eprint!("{} {} ", question, if default { "[Y/n]" } else { "[y/N]" });
+    eprint!("{} {} {} ", crate::ui::prefix(), crate::ui::bold(question), crate::ui::dim(if default { "[Y/n]" } else { "[y/N]" }));
     let _ = std::io::stderr().flush();
     let mut line = String::new();
     if std::io::stdin().lock().read_line(&mut line).is_err() {
@@ -485,11 +505,11 @@ pub fn confirm(question: &str, default: bool) -> bool {
 }
 
 pub fn info(msg: impl AsRef<str>) {
-    eprintln!("{} {}", NAME, msg.as_ref());
+    crate::ui::info(msg.as_ref());
 }
 
 pub fn warn(msg: impl AsRef<str>) {
-    eprintln!("{} WARN  {}", NAME, msg.as_ref());
+    crate::ui::warn(msg.as_ref());
 }
 
 /// Finds an executable in the given PATH folders, trying the PATHEXT endings.

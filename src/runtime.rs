@@ -104,7 +104,7 @@ pub fn ensure_installed(active: &mut [Active], quiet: bool) -> Res<()> {
         let v = tools::resolve(&a.tool, &a.request, true)?;
         if !tools::is_installed(&a.tool, &v) {
             tools::install(&a.tool, &v, false, !quiet)?;
-            info(format!("{}@{} ✓ installed", a.tool, v));
+            crate::ui::success(&format!("{} installed", crate::ui::tv(&a.tool, &v)));
         }
         a.version = v;
         a.installed = true;

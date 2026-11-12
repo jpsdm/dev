@@ -96,6 +96,12 @@ pub enum WsCmd {
         /// Show what would be cloned, without cloning
         #[arg(long, short = 'n')]
         dry_run: bool,
+        /// Open the clone in VS Code without asking
+        #[arg(long, conflicts_with = "no_code")]
+        code: bool,
+        /// Don't offer to open the clone in VS Code
+        #[arg(long)]
+        no_code: bool,
     },
     /// Fetch and fast-forward imported repositories (all, or one)
     #[command(visible_alias = "pull")]
@@ -106,6 +112,15 @@ pub enum WsCmd {
     /// Print the folder of an entry (and count it as used)
     Path {
         name: String,
+    },
+    /// Open a project, scratch folder or repository in VS Code (asks which one when several match)
+    #[command(visible_alias = "open")]
+    Code {
+        /// Entry name: my-app, owner/repo, or part of a name
+        name: String,
+        /// Open it in the VS Code window already open instead of a new one
+        #[arg(long, short)]
+        reuse_window: bool,
     },
     /// Delete an entry's folder from the workspace
     Rm {
@@ -311,24 +326,169 @@ pub fn discover(root: &Path) -> Vec<Entry> {
 
 /// Finds an entry by its full name, `owner/repo`, or its last folder name.
 pub fn find(root: &Path, name: &str) -> Res<Entry> {
+    pick(root, name, false)
+}
+
+/// Entries a name points to: the exact name or key; else every entry whose path ends with it or
+/// whose last folder has that name (any case); else, with `partial`, every entry containing it.
+pub fn matches(all: &[Entry], name: &str, partial: bool) -> Vec<Entry> {
     let name = name.replace('\\', "/").trim_matches('/').to_string();
-    let all = discover(root);
     if let Some(e) = all.iter().find(|e| e.name == name || e.key == name) {
-        return Ok(e.clone());
+        return vec![e.clone()];
     }
-    let hits: Vec<&Entry> = all
+    let low = name.to_lowercase();
+    let hits: Vec<Entry> = all
         .iter()
-        .filter(|e| e.name.ends_with(&format!("/{}", name)) || e.name.rsplit('/').next() == Some(name.as_str()))
+        .filter(|e| {
+            let n = e.name.to_lowercase();
+            n.ends_with(&format!("/{}", low)) || n.rsplit('/').next() == Some(low.as_str())
+        })
+        .cloned()
         .collect();
+    if !hits.is_empty() || !partial {
+        return hits;
+    }
+    all.iter().filter(|e| e.name.to_lowercase().contains(&low)).cloned().collect()
+}
+
+/// One entry for a name; when several match, lists them and asks which one.
+pub fn pick(root: &Path, name: &str, partial: bool) -> Res<Entry> {
+    let all = discover(root);
+    let hits = matches(&all, name, partial);
     match hits.len() {
         0 => err(format!("no workspace entry named {} (see `dev workspace ls`)", name)),
         1 => Ok(hits[0].clone()),
-        _ => err(format!(
-            "{} matches several entries: {}",
-            name,
-            hits.iter().map(|e| e.key.clone()).collect::<Vec<_>>().join(", ")
-        )),
+        n => {
+            crate::ui::info(&format!("{} entries match {}:", n, crate::ui::bold(name)));
+            let items: Vec<String> = hits
+                .iter()
+                .map(|e| {
+                    format!(
+                        "{} {}  {}",
+                        crate::ui::bold(&e.name),
+                        crate::ui::cyan(format!("[{}]", e.kind.label())),
+                        crate::ui::dim(display_path(&e.path))
+                    )
+                })
+                .collect();
+            match crate::ui::choose("Which one?", &items) {
+                Some(i) => Ok(hits[i].clone()),
+                None => err(format!(
+                    "{} matches several entries; use the full name, such as {}",
+                    name,
+                    hits.iter().map(|e| e.name.clone()).collect::<Vec<_>>().join(" or ")
+                )),
+            }
+        }
     }
+}
+
+/// VS Code's `code` command: DEV_VSCODE, then `code` / `code-insiders` on PATH, then the usual
+/// install folders.
+pub fn vscode_program() -> Option<PathBuf> {
+    let path = split_path_var(&std::env::var("PATH").unwrap_or_default());
+    if let Ok(p) = std::env::var("DEV_VSCODE") {
+        if !p.trim().is_empty() {
+            return find_in_path(&p, &path).or_else(|| Some(PathBuf::from(&p)).filter(|x| x.is_file()));
+        }
+    }
+    for name in ["code", "code-insiders"] {
+        if let Some(p) = find_in_path(name, &path) {
+            return Some(p);
+        }
+    }
+    let mut extra: Vec<PathBuf> = vec![];
+    if cfg!(windows) {
+        if let Ok(l) = std::env::var("LOCALAPPDATA") {
+            extra.push(PathBuf::from(&l).join("Programs").join("Microsoft VS Code").join("bin").join("code.cmd"));
+        }
+        for v in ["ProgramFiles", "ProgramFiles(x86)"] {
+            if let Ok(pf) = std::env::var(v) {
+                extra.push(PathBuf::from(pf).join("Microsoft VS Code").join("bin").join("code.cmd"));
+            }
+        }
+    } else if cfg!(target_os = "macos") {
+        extra.push(PathBuf::from("/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"));
+        extra.push(home().join("Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"));
+    } else {
+        extra.push(PathBuf::from("/usr/bin/code"));
+        extra.push(PathBuf::from("/snap/bin/code"));
+    }
+    extra.into_iter().find(|p| p.is_file())
+}
+
+pub const VSCODE_MISSING: &str = "VS Code was not found: install it from https://code.visualstudio.com and turn on its `code` command (or set DEV_VSCODE to its path)";
+
+/// Opens a folder in VS Code; returns once VS Code has taken it.
+pub fn open_in_vscode(dir: &Path, reuse_window: bool) -> Res<()> {
+    let code = vscode_program().ok_or(VSCODE_MISSING)?;
+    let is_script = code
+        .extension()
+        .map(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+        .unwrap_or(false);
+    let mut cmd = if cfg!(windows) && is_script {
+        let mut c = Command::new("cmd.exe");
+        c.arg("/D").arg("/C").arg(&code);
+        c
+    } else {
+        Command::new(&code)
+    };
+    cmd.arg(if reuse_window { "--reuse-window" } else { "--new-window" }).arg(dir);
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let spin = crate::ui::Spinner::transient("opening VS Code");
+    let st = cmd.status().map_err(|e| format!("could not start VS Code: {}", e));
+    spin.clear();
+    match st? {
+        s if s.success() => Ok(()),
+        s => err(format!("VS Code ended with exit code {}", s.code().unwrap_or(1))),
+    }
+}
+
+/// After a clone: open it in VS Code (`--code`), ask (on a terminal), or print how to.
+/// DEV_WS_OPEN_CODE=ask (default), always or never.
+pub fn offer_vscode(s: &WsSettings, dest: &Path, always: bool) {
+    let mode = std::env::var("DEV_WS_OPEN_CODE").unwrap_or_default().to_ascii_lowercase();
+    if matches!(mode.as_str(), "never" | "0" | "false" | "off") {
+        return;
+    }
+    let all = discover(&s.root);
+    let entry = all.iter().find(|e| same_dir_path(&e.path, dest));
+    // The shortest name that `dev ws code` finds without asking.
+    let name = match entry {
+        Some(e) => {
+            let last = e.name.rsplit('/').next().unwrap_or(&e.name).to_string();
+            if matches(&all, &last, false).len() == 1 {
+                last
+            } else {
+                e.name.clone()
+            }
+        }
+        None => dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+    };
+    let hint = format!("dev ws code {}", name);
+    if vscode_program().is_none() {
+        crate::ui::info(&format!("{} {}", crate::ui::dim("tip: install VS Code, then open it with"), crate::ui::code(&hint)));
+        return;
+    }
+    use std::io::IsTerminal;
+    let open = always
+        || matches!(mode.as_str(), "always" | "1" | "true" | "on")
+        || std::env::var("DEV_YES").is_ok()
+        || (std::io::stdin().is_terminal() && confirm(&format!("Open {} in VS Code?", name), true));
+    if open {
+        match open_in_vscode(dest, false) {
+            Ok(()) => crate::ui::success(&format!("opened {} in VS Code", crate::ui::bold(&name))),
+            Err(e) => crate::ui::warn(&e),
+        }
+    } else {
+        crate::ui::info(&format!("{} {}", crate::ui::dim("open it later with"), crate::ui::code(&hint)));
+    }
+}
+
+fn same_dir_path(a: &Path, b: &Path) -> bool {
+    a == b || a.display().to_string().eq_ignore_ascii_case(&b.display().to_string())
 }
 
 /// When the entry was last worked on: dev use, files git doesn't ignore, git activity.
@@ -373,13 +533,24 @@ pub fn run(args: WsArgs) -> Res<i32> {
         WsCmd::New { name, tools, no_git } => new_project(&s, &name, &tools, no_git),
         WsCmd::Scratch { name } => scratch(&s, name),
         WsCmd::Promote { scratch, name } => promote(&s, &scratch, name),
-        WsCmd::Import { source, name, branch, depth, ssh, host, all, include_forks, include_archived, dry_run } => {
+        WsCmd::Import { source, name, branch, depth, ssh, host, all, include_forks, include_archived, dry_run, code, no_code } => {
             let opts = ImportOpts { name, branch, depth, ssh, host, include_forks, include_archived, dry_run };
             if all {
                 import_all(&s, &source, &opts)
             } else {
-                import_one(&s, &source, &opts).map(|_| 0)
+                let dest = import_one(&s, &source, &opts)?;
+                if !dry_run && !no_code {
+                    offer_vscode(&s, &dest, code);
+                }
+                Ok(0)
             }
+        }
+        WsCmd::Code { name, reuse_window } => {
+            let e = pick(&s.root, &name, true)?;
+            touch(&s.root, &e.key);
+            open_in_vscode(&e.path, reuse_window)?;
+            crate::ui::success(&format!("opened {} in VS Code", crate::ui::bold(&e.name)));
+            Ok(0)
         }
         WsCmd::Sync { name } => sync(&s, name),
         WsCmd::Path { name } => {
@@ -707,9 +878,12 @@ fn import_one(s: &WsSettings, source: &str, o: &ImportOpts) -> Res<PathBuf> {
     }
     ensure_root(s)?;
     fs::create_dir_all(dest.parent().unwrap()).map_err(|e| e.to_string())?;
-    info(format!("cloning {}", src.url));
+    let spin = crate::ui::Spinner::start(format!("cloning {} {}", crate::ui::bold(&rel), crate::ui::dim(&src.url)));
     let mut cmd = Command::new("git");
     cmd.arg("clone");
+    if !verbose() {
+        cmd.arg("--quiet");
+    }
     if let Some(d) = o.depth {
         cmd.arg("--depth").arg(d.to_string());
     }
@@ -717,18 +891,33 @@ fn import_one(s: &WsSettings, source: &str, o: &ImportOpts) -> Res<PathBuf> {
         cmd.arg("--branch").arg(b);
     }
     cmd.arg(&src.url).arg(&dest);
-    let st = cmd.status().map_err(|e| format!("could not run git: {}", e))?;
+    let out = if verbose() {
+        cmd.status().map(|st| (st, String::new()))
+    } else {
+        cmd.output().map(|o| (o.status, String::from_utf8_lossy(&o.stderr).into_owned()))
+    };
+    let (st, text) = match out {
+        Ok(x) => x,
+        Err(e) => {
+            spin.fail(format!("could not clone {}", rel));
+            return err(format!("could not run git: {}", e));
+        }
+    };
     if !st.success() {
+        spin.fail(format!("could not clone {}", rel));
+        for l in text.lines().filter(|l| !l.trim().is_empty()) {
+            crate::ui::line(&format!("  {}", crate::ui::dim(l)));
+        }
         let _ = remove_path(&dest);
         return err(format!("git clone of {} failed", src.url));
     }
+    spin.ok(format!("{} imported", crate::ui::bold(&rel)));
     let mut reg = Registry::load(&s.root);
     reg.entries.insert(
         format!("repos/{}", rel),
         Meta { source: src.url.clone(), created: now_secs(), last_used: now_secs(), ..Default::default() },
     );
     reg.save(&s.root)?;
-    info(format!("{} imported", rel));
     println!("{}", dest.display());
     Ok(dest)
 }
@@ -819,7 +1008,7 @@ fn import_all(s: &WsSettings, source: &str, o: &ImportOpts) -> Res<i32> {
             dry_run: o.dry_run,
         };
         if let Err(e) = import_one(s, r, &one) {
-            eprintln!("{} ERROR {}", NAME, e);
+            crate::ui::error(&e);
             failed += 1;
         }
     }
@@ -836,11 +1025,19 @@ fn sync(s: &WsSettings, name: Option<String>) -> Res<i32> {
     }
     let mut failed = 0;
     for e in entries.iter().filter(|e| e.path.join(".git").exists()) {
-        let st = Command::new("git").arg("-C").arg(&e.path).args(["pull", "--ff-only", "-q"]).status();
+        let spin = crate::ui::Spinner::transient(format!("pulling {}", crate::ui::bold(&e.name)));
+        let st = Command::new("git")
+            .arg("-C")
+            .arg(&e.path)
+            .args(["pull", "--ff-only", "-q"])
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(std::process::Stdio::null())
+            .output();
+        spin.clear();
         match st {
-            Ok(st) if st.success() => println!("{}  ✓ up to date", e.name),
+            Ok(st) if st.status.success() => println!("{} {}  {}", crate::ui::ok_sym(), e.name, crate::ui::dim("up to date")),
             _ => {
-                println!("{}  ✗ could not fast-forward (local changes or diverged)", e.name);
+                println!("{} {}  {}", crate::ui::err_sym(), e.name, crate::ui::yellow("could not fast-forward (local changes or diverged)"));
                 failed += 1;
             }
         }
@@ -1164,6 +1361,28 @@ pub fn maybe_auto_clean() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entry(kind: Kind, name: &str) -> Entry {
+        Entry { key: format!("{}/{}", kind.folder(), name), kind, name: name.into(), path: PathBuf::from(name) }
+    }
+
+    #[test]
+    fn name_matching() {
+        let all = vec![
+            entry(Kind::Project, "api-docs"),
+            entry(Kind::Project, "shop"),
+            entry(Kind::Repo, "github.com/alice/api"),
+            entry(Kind::Repo, "gitlab.com/bob/api"),
+        ];
+        assert_eq!(matches(&all, "api", false).len(), 2);
+        assert_eq!(matches(&all, "API", true).len(), 2);
+        assert_eq!(matches(&all, "alice/api", false)[0].name, "github.com/alice/api");
+        assert_eq!(matches(&all, "gitlab.com/bob/api", false).len(), 1);
+        assert_eq!(matches(&all, "repos/github.com/alice/api", false).len(), 1);
+        assert_eq!(matches(&all, "sho", false).len(), 0);
+        assert_eq!(matches(&all, "sho", true)[0].name, "shop");
+        assert_eq!(matches(&all, "docs", true)[0].name, "api-docs");
+    }
 
     #[test]
     fn sources() {

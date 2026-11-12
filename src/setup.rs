@@ -5,6 +5,7 @@
 //! it installs itself. On Linux and macOS, install.sh fetches or builds the program and runs
 //! `dev setup`.
 
+use crate::ui;
 use crate::util::*;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -76,7 +77,7 @@ fn install(args: &SetupArgs) -> Res<i32> {
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {}", dir.display(), e))?;
     let dest = dir.join(exe_name());
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    println!("Installing dev {} ({}-{})", VERSION, os_name(), cpu_arch());
+    println!("{} {} {}", ui::paint("1;35", "Installing dev"), ui::bold(VERSION), ui::dim(format!("({}-{})", os_name(), cpu_arch())));
     if !same_file(&me, &dest) {
         // Replace a running copy safely: move the old one aside first.
         if dest.exists() {
@@ -87,7 +88,7 @@ fn install(args: &SetupArgs) -> Res<i32> {
         fs::copy(&me, &dest).map_err(|e| format!("could not copy dev to {}: {}", dest.display(), e))?;
         set_executable(&dest);
     }
-    println!("  program:  {}", dest.display());
+    println!("  {} program:  {}", ui::ok_sym(), ui::code(dest.display().to_string()));
 
     if !args.no_modify_path {
         if cfg!(windows) {
@@ -95,21 +96,24 @@ fn install(args: &SetupArgs) -> Res<i32> {
             // old copy can't shadow this one.
             if let Some(old) = legacy_bin_dir().filter(|o| !same_dir(&o.display().to_string(), &dir)) {
                 if windows_user_path_remove(&old).unwrap_or(false) {
-                    println!("  PATH:     removed the old {}", old.display());
+                    println!("  {} PATH:     removed the old {}", ui::ok_sym(), old.display());
                 }
                 let old_exe = old.join(exe_name());
                 if old_exe.exists() && !same_file(&old_exe, &me) {
                     let _ = fs::remove_file(&old_exe).or_else(|_| fs::rename(&old_exe, old.join("dev.exe.old")));
-                    println!("  removed:  old copy {}", old_exe.display());
+                    println!("  {} removed:  old copy {}", ui::ok_sym(), old_exe.display());
                 }
             }
-            if windows_user_path_add(&dir)? {
-                println!("  PATH:     added {} (for new terminals)", dir.display());
+            let spin = ui::Spinner::transient("adding dev to your PATH");
+            let added = windows_user_path_add(&dir);
+            spin.clear();
+            if added? {
+                println!("  {} PATH:     added {} {}", ui::ok_sym(), ui::code(dir.display().to_string()), ui::dim("(for new terminals)"));
             } else {
-                println!("  PATH:     {} already there", dir.display());
+                println!("  {} PATH:     {} {}", ui::ok_sym(), ui::code(dir.display().to_string()), ui::dim("already there"));
             }
         } else {
-            println!("  PATH:     {} (added in the shell files below)", dir.display());
+            println!("  {} PATH:     {} {}", ui::ok_sym(), ui::code(dir.display().to_string()), ui::dim("(added in the shell files below)"));
         }
     }
 
@@ -117,20 +121,21 @@ fn install(args: &SetupArgs) -> Res<i32> {
     let _ = fs::create_dir_all(installs_dir());
 
     if !args.no_shells {
-        println!("  shells:");
+        println!("  {} shells:", ui::ok_sym());
         for (file, block) in shell_blocks(&dest, &dir, !args.no_modify_path) {
             match write_block(&file, &block) {
-                Ok(true) => println!("    configured {}", display_path(&file)),
-                Ok(false) => println!("    already set {}", display_path(&file)),
-                Err(e) => println!("    skipped {} ({})", display_path(&file), e),
+                Ok(true) => println!("    {} configured {}", ui::green("+"), display_path(&file)),
+                Ok(false) => println!("    {} already set {}", ui::dim("="), display_path(&file)),
+                Err(e) => println!("    {} skipped {} {}", ui::yellow("-"), display_path(&file), ui::dim(format!("({})", e))),
             }
         }
     }
     println!();
-    println!("dev is installed. Open a new terminal, then try:");
-    println!("  dev use node@lts");
-    println!("  dev use java@21      (sets JAVA_HOME)");
-    println!("  dev workspace new my-project");
+    println!("{} {}", ui::ok_sym(), ui::bold("dev is installed. Open a new terminal, then try:"));
+    println!("  {}", ui::code("dev use node@lts"));
+    println!("  {}      {}", ui::code("dev use java@21"), ui::dim("(sets JAVA_HOME)"));
+    println!("  {}", ui::code("dev workspace new my-project"));
+    println!("  {}", ui::code("dev ws code my-project"));
     Ok(0)
 }
 

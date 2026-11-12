@@ -127,7 +127,17 @@ Opções que valem para todos os comandos:
 | `-q, --quiet` | mostra menos mensagens |
 | `-y, --yes` | responde "sim" às perguntas |
 | `--verbose` | mostra detalhes (também `DEV_VERBOSE=1`) |
+| `--no-color` | sem cores (também `NO_COLOR=1`) |
 | `-V, --version` | mostra a versão |
+
+**Cores e animação:** no terminal, o dev usa cores (✔ verde quando deu certo, `WARN` amarelo,
+`ERROR` vermelho, ferramentas e versões em destaque) e mostra uma animação girando ◜◠◝◞◡◟ enquanto
+baixa, descompacta, instala, clona ou grava configurações. Nos downloads aparecem o tamanho já
+baixado, o tempo que falta e uma barra `[=====>     ]`, como no original.
+Quando a saída vai para um arquivo, um pipe ou o CI, não há cores nem animação, só linhas simples.
+No console antigo do Windows (sem Windows Terminal) são usados símbolos simples (`|/-\`, √, ×).
+Desligue as cores com `--no-color`, `NO_COLOR=1`, `CLICOLOR=0` ou `DEV_COLOR=0` (também `no`,
+`off`, `false`, `never`); force com `CLICOLOR_FORCE=1` (vale mais que `NO_COLOR`) ou `DEV_COLOR=always`. Desligue a animação com `DEV_PROGRESS=0`.
 
 Códigos de saída: `0` deu certo, `1` erro, `2` uso errado das opções; `exec`/`run` devolvem o código do comando executado.
 
@@ -287,6 +297,7 @@ Atalho: `dev ws`.
 | `import <ORIGEM>` (atalho `clone`) | clona `github:dono/repo`, `gitlab:grupo/sub/repo`, `gh:`/`gl:`, URL `https://` ou `git@` |
 | `sync [NOME]` (atalho `pull`) | busca e avança (fast-forward) os repositórios importados |
 | `path <NOME>` | imprime a pasta (e conta como uso): `cd $(dev ws path app)` |
+| `code <NOME> [-r]` (atalho `open`) | abre o projeto, rascunho ou repositório no VS Code (`-r` usa a janela já aberta) |
 | `rm <NOME> [-f]` | apaga a pasta do item |
 | `pin <NOME>` / `unpin <NOME>` | protege / libera o item da limpeza automática |
 | `clean [NOME] [--older-than 30d] [--all] [-n]` | limpa agora |
@@ -294,7 +305,24 @@ Atalho: `dev ws`.
 
 Opções do `import`: `--name`, `-b/--branch`, `--depth N`, `--ssh`, `--host gitlab.minhaempresa.com`,
 `--all` (todos os repositórios de um usuário/organização/grupo), `--include-forks`,
-`--include-archived`, `-n/--dry-run`. Repositórios privados usam `GITHUB_TOKEN` / `GITLAB_TOKEN`.
+`--include-archived`, `-n/--dry-run`, `--code` (abre no VS Code sem perguntar), `--no-code` (não
+pergunta). Repositórios privados usam `GITHUB_TOKEN` / `GITLAB_TOKEN`.
+
+**Abrir no VS Code:** depois de clonar, o dev pergunta `Open <repo> in VS Code? [Y/n]` (Enter = sim).
+Sem terminal para perguntar, ele só mostra o comando para abrir depois, como `dev ws code mise`.
+`dev ws code <NOME>` aceita o nome da pasta (`mise`), `dono/repo`, o caminho completo
+(`github.com/jdx/mise`) ou parte do nome. Se mais de um item tiver esse nome (por exemplo `api` em
+dois donos diferentes, ou um projeto e um repositório), o dev lista todos numerados e pergunta qual abrir:
+
+```text
+dev 2 entries match api:
+   1) github.com/alice/api [repo]  ~/dev-workspace/repos/github.com/alice/api
+   2) gitlab.com/bob/api [repo]  ~/dev-workspace/repos/gitlab.com/bob/api
+dev Which one? [1-2, Enter cancels]:
+```
+
+O VS Code é encontrado pelo comando `code` no PATH (ou `code-insiders`) e, se não estiver, nas pastas
+de instalação comuns. Use `DEV_VSCODE` para apontar outro (por exemplo o caminho do `code.cmd`).
 
 **Limpeza automática:** ligada por padrão. No máximo uma vez a cada 24 h (ao rodar qualquer comando
 do dev), os itens sem uso há 30 dias perdem **apenas os arquivos que o `.gitignore` ignora**
@@ -446,6 +474,14 @@ keep = [".env", ".env.*", "*.local.*", "*.local", ".idea", ".vscode"]
 | `DEV_INSTALL_DIR` | onde `dev setup` coloca o programa |
 | `DEV_VERBOSE=1` | mensagens detalhadas |
 | `DEV_YES=1` | responde "sim" às perguntas |
+| `DEV_QUIET=1` | mostra menos mensagens (o mesmo que `-q`) |
+| `DEV_COLOR=always\|never\|auto` | força ou desliga as cores |
+| `NO_COLOR=1` / `CLICOLOR=0` / `CLICOLOR_FORCE=1` | padrões comuns de cor, respeitados |
+| `DEV_PROGRESS=0` | desliga a animação (spinner) |
+| `DEV_UNICODE=0\|1` | força símbolos simples ou os símbolos ✔ ◜◠◝ |
+| `COLUMNS` | largura do terminal usada para cortar a linha da animação |
+| `DEV_VSCODE` | caminho do VS Code para `dev ws code` |
+| `DEV_WS_OPEN_CODE=ask\|always\|never` | depois de clonar: perguntar (padrão), sempre abrir ou nunca oferecer o VS Code |
 | `DEV_WORKSPACE` | pasta do workspace |
 | `DEV_WORKSPACE_AUTO_CLEAN=0\|1` | desliga/liga a limpeza automática |
 | `DEV_JAVA_SHORTHAND_VENDOR` | fornecedor para `java@21` (padrão `temurin`) |
