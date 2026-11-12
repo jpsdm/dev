@@ -329,6 +329,19 @@ exits with the task's code. With no task, runs `default` (help of `mise run`).
 | Activity | newest of: last `dev ws` use, newest non-ignored file, `.git` index/HEAD | estimated |
 | Import sources | `https://…`, `git@…`, `github:o/r`, `gitlab:g/…/r`, `gh:`, `gl:`; `--all` imports a user's/group's repos | person's request |
 | Tokens | `GITHUB_TOKEN`, `GITLAB_TOKEN` | estimated |
+| `dev ws migrate` | asks the kind (numbered: scratch, project, repo); for repo asks the URL (default: the folder's `git remote get-url origin`); confirms `Move <from> to <to>? [Y/n]`; `-k/--kind`, `-u/--url`, `--name`, `-n` | person's request (round 10) |
+| Migrate places | scratch → `scratch/<YYYY-MM-DD>-<name>` (kept when already dated; `-2`, `-3`… when taken), project → `projects/<name>`, repo → `repos/<host>/<owner path>/<name>` from the URL | same layout as `scratch`, `new` and `import` |
+| Migrate kind words | scratch/scrap/scrapp/rascunho/s, project/projeto/p, repo/repository/repositorio/r | estimated |
+| Is the folder its own repo? | `git -C <dir> rev-parse --show-toplevel` must be the folder itself (a folder inside another repo isn't one) → else `git init` + `origin` = URL | `FUN_1485343a0` (`crates\mise-system\src\repos.rs`), args table `0x14c871e38` |
+| Reading the origin | `git -C <dir> config --get remote.origin.url` | args table `0x14c871d68` (`config`, `--get`, `remote.origin.url`) in `FUN_1485343a0` |
+| Same repository? | 1. equal text; 2. equal after cleaning; 3. equal identity — otherwise `origin does not match configured url` (dev warns, then asks before `git remote set-url`) | `FUN_1485343a0` (comparisons at `0x148534a93`…), message `0x14c871d98` |
+| URL cleaning | drop trailing `/`; keep local paths (`file://`, `/`, `./`, `../`, `X:/`, `X:\`); drop a trailing `.git` from `scheme://` and scp-style URLs | `FUN_148538d00` (`"://"` at `0x14c871fa4`) |
+| scp-style URL | no `://`, not a drive path, has `:` with no `/` before the first `:` (`git@host:owner/repo`) | `FUN_148536c60` |
+| Identity | `https://` without user or password, `ssh://` with a user, or scp-style; → `{user@}{host}{:port}/{path}`, user left out when `git`, host lower-cased, path without `/` at its ends; anything else (e.g. `http://`) has none | `FUN_148535be0`, `FUN_148538850` (templates `0x14c8720ea` `{}@`, `0x14c8720ee` `{}{}{}/{}`) |
+| Other repo checks in the original | branch `rev-parse --abbrev-ref HEAD`, head `rev-parse HEAD`, dirty `status --porcelain=v1` | args `0x14c871dd8`, `0x14c871e08`, `0x14c872190` (not used by migrate) |
+| `dev ws import` of a repo already there | warns `origin does not match configured url` when its origin is another repository | same comparison |
+| Migrate across drives | rename; if it fails and the drives differ → copy the tree, then delete the old folder (links are skipped on Windows) | estimated |
+| Migrate registry | the entry's record (created, pinned) moves to the new key; `last_used` = now; repo `source` = URL | estimated |
 | After a clone | asks `Open <name> in VS Code? [Y/n]` on a terminal (default yes); off a terminal prints `dev ws code <name>`; `--code` opens, `--no-code` / `DEV_WS_OPEN_CODE=never` skips | person's request (round 9) |
 | `dev ws code <name>` matching | exact name or key → one; else entries whose path ends with `/<name>` or whose last folder is `<name>` (any case); else entries containing it | estimated |
 | Several matches | numbered list `N) name [kind]  path`, then `Which one? [1-N, Enter cancels]`; no terminal → error naming the full names | person's request (round 9) |

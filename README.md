@@ -297,6 +297,7 @@ Atalho: `dev ws`.
 | `import <ORIGEM>` (atalho `clone`) | clona `github:dono/repo`, `gitlab:grupo/sub/repo`, `gh:`/`gl:`, URL `https://` ou `git@` |
 | `sync [NOME]` (atalho `pull`) | busca e avança (fast-forward) os repositórios importados |
 | `path <NOME>` | imprime a pasta (e conta como uso): `cd $(dev ws path app)` |
+| `migrate <PASTA\|NOME> [-k scratch\|project\|repo] [-u URL] [--name N] [-n]` (atalho `mv`) | traz uma pasta para o workspace: pergunta se é rascunho, projeto ou repositório (e a URL do repositório) e move para o lugar certo |
 | `code <NOME> [-r]` (atalho `open`) | abre o projeto, rascunho ou repositório no VS Code (`-r` usa a janela já aberta) |
 | `rm <NOME> [-f]` | apaga a pasta do item |
 | `pin <NOME>` / `unpin <NOME>` | protege / libera o item da limpeza automática |
@@ -307,6 +308,30 @@ Opções do `import`: `--name`, `-b/--branch`, `--depth N`, `--ssh`, `--host git
 `--all` (todos os repositórios de um usuário/organização/grupo), `--include-forks`,
 `--include-archived`, `-n/--dry-run`, `--code` (abre no VS Code sem perguntar), `--no-code` (não
 pergunta). Repositórios privados usam `GITHUB_TOKEN` / `GITLAB_TOKEN`.
+
+**Migrar uma pasta (`dev ws migrate`):** leva uma pasta que está em outro lugar (ou um item que já
+está no workspace) para a pasta certa. Sem `--kind`, o dev pergunta:
+
+```text
+dev Migrating C:\code\minha-api
+   1) scratch  pasta de rascunho, fica em scratch/<data>-<nome>
+   2) project  projeto seu, fica em projects/<nome>
+   3) repo  repositório git, fica em repos/<host>/<dono>/<repo>
+dev What is it? [1-3, Enter cancels]: 3
+dev Repository URL (github:owner/repo, https://..., git@...) [https://github.com/eu/minha-api.git]:
+dev Move C:\code\minha-api to ~\dev-workspace\repos\github.com\eu\minha-api? [Y/n]
+```
+
+- **repo:** pede a URL (se a pasta já tem um `origin` no git, ele é sugerido; Enter aceita). A pasta vai
+  para `repos/<host>/<dono>/<repo>`. Se a pasta não é um repositório git próprio (nem git, ou só uma
+  subpasta de outro repositório), o dev roda `git init` e adiciona a URL como `origin`. Se o `origin` aponta
+  para outro repositório, avisa `origin does not match configured url` e pergunta se deve trocar.
+  `https://github.com/eu/app`, `https://github.com/eu/app.git` e `git@github.com:eu/app.git` contam como o
+  mesmo repositório.
+- **project:** vai para `projects/<nome>`. **scratch:** vai para `scratch/<data>-<nome>`.
+- `--name` muda o nome da pasta; `-n` só mostra para onde iria. Pode usar `.` para a pasta atual.
+- Em outro disco (D: → C:), o dev copia tudo e depois apaga a pasta antiga.
+- Sem terminal para perguntar (scripts), use `--kind` (e `--url` para repo).
 
 **Abrir no VS Code:** depois de clonar, o dev pergunta `Open <repo> in VS Code? [Y/n]` (Enter = sim).
 Sem terminal para perguntar, ele só mostra o comando para abrir depois, como `dev ws code mise`.

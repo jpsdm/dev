@@ -586,6 +586,30 @@ fn quiet() -> bool {
     std::env::var("DEV_QUIET").map(|v| v == "1").unwrap_or(false)
 }
 
+/// Asks for a line of text; Enter keeps `default`. None when there is no answer (or no terminal
+/// and no default).
+pub fn ask(question: &str, default: Option<&str>) -> Option<String> {
+    use std::io::BufRead;
+    if !std::io::stdin().is_terminal() {
+        return default.map(String::from);
+    }
+    match default {
+        Some(d) => eprint!("{} {} {}: ", prefix(), bold(question), dim(format!("[{}]", d))),
+        None => eprint!("{} {}: ", prefix(), bold(question)),
+    }
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    if std::io::stdin().lock().read_line(&mut answer).ok()? == 0 {
+        return default.map(String::from);
+    }
+    let a = answer.trim();
+    if a.is_empty() {
+        default.map(String::from)
+    } else {
+        Some(a.to_string())
+    }
+}
+
 /// Asks the person to pick one of several items by number. None when nothing is chosen or
 /// there is no terminal to ask on.
 pub fn choose(question: &str, items: &[String]) -> Option<usize> {

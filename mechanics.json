@@ -654,6 +654,78 @@
       "group": "terminal",
       "value": "HEAD request, Content-Length",
       "estimated": true
+    },
+    {
+      "name": "migrate asks the kind",
+      "group": "workspace",
+      "value": "scratch, project, repo",
+      "source": "person's request (round 10)"
+    },
+    {
+      "name": "migrate asks the repo URL",
+      "group": "workspace",
+      "value": true,
+      "source": "person's request (round 10)"
+    },
+    {
+      "name": "migrate repo URL default",
+      "group": "workspace",
+      "value": "the folder's git origin",
+      "estimated": true
+    },
+    {
+      "name": "migrate scratch name",
+      "group": "workspace",
+      "value": "<YYYY-MM-DD>-<name>",
+      "source": "same rule as dev ws scratch"
+    },
+    {
+      "name": "migrate across drives",
+      "group": "workspace",
+      "value": "copy, then delete the old folder",
+      "estimated": true
+    },
+    {
+      "name": "migrate confirmation default",
+      "group": "workspace",
+      "value": "yes",
+      "estimated": true
+    },
+    {
+      "name": "own repository test",
+      "group": "workspace",
+      "value": "git rev-parse --show-toplevel equals the folder",
+      "source": "FUN_1485343a0, args 0x14c871e38"
+    },
+    {
+      "name": "origin read with",
+      "group": "workspace",
+      "value": "git config --get remote.origin.url",
+      "source": "args 0x14c871d68 in FUN_1485343a0"
+    },
+    {
+      "name": "same repository test",
+      "group": "workspace",
+      "value": "equal text, or equal cleaned URL, or equal identity",
+      "source": "FUN_1485343a0"
+    },
+    {
+      "name": "URL cleaning",
+      "group": "workspace",
+      "value": "trailing / removed; .git removed from scheme:// and scp URLs; local paths kept",
+      "source": "FUN_148538d00"
+    },
+    {
+      "name": "repository identity",
+      "group": "workspace",
+      "value": "{user@}{host}{:port}/{path}, user git omitted, host lower-case; https without user, ssh with user, scp",
+      "source": "FUN_148535be0, FUN_148538850"
+    },
+    {
+      "name": "origin mismatch message",
+      "group": "workspace",
+      "value": "origin does not match configured url",
+      "source": "string 0x14c871d98"
     }
   ]
 }

@@ -113,6 +113,25 @@ pub enum WsCmd {
     Path {
         name: String,
     },
+    /// Move a folder into the workspace (or to another kind): asks if it is a scratch, project or
+    /// repo (and a repo's URL), then moves it to the right place
+    #[command(visible_alias = "mv")]
+    Migrate {
+        /// The folder to move (a path, such as . or C:\code\app), or a workspace entry's name
+        source: String,
+        /// scratch, project or repo (asked when left out)
+        #[arg(long, short)]
+        kind: Option<String>,
+        /// The repository's URL, for a repo (asked when left out; its git origin is offered)
+        #[arg(long, short)]
+        url: Option<String>,
+        /// New folder name (default: the folder's own, or the repository's name)
+        #[arg(long)]
+        name: Option<String>,
+        /// Show where it would go, without moving anything
+        #[arg(long, short = 'n')]
+        dry_run: bool,
+    },
     /// Open a project, scratch folder or repository in VS Code (asks which one when several match)
     #[command(visible_alias = "open")]
     Code {
@@ -545,6 +564,7 @@ pub fn run(args: WsArgs) -> Res<i32> {
                 Ok(0)
             }
         }
+        WsCmd::Migrate { source, kind, url, name, dry_run } => migrate(&s, &source, kind, url, name, dry_run),
         WsCmd::Code { name, reuse_window } => {
             let e = pick(&s.root, &name, true)?;
             touch(&s.root, &e.key);
@@ -856,6 +876,422 @@ pub fn parse_source(src: &str, ssh: bool, host: Option<&str>) -> Res<Source> {
     Ok(Source { url, host: host_name, path })
 }
 
+/// What `dev ws migrate` can turn a folder into, in the order it is offered.
+pub const MIGRATE_KINDS: [Kind; 3] = [Kind::Scratch, Kind::Project, Kind::Repo];
+
+pub fn parse_kind(k: &str) -> Res<Kind> {
+    match k.trim().to_ascii_lowercase().as_str() {
+        "scratch" | "scrap" | "scrapp" | "rascunho" | "s" => Ok(Kind::Scratch),
+        "project" | "projects" | "projeto" | "p" => Ok(Kind::Project),
+        "repo" | "repos" | "repository" | "repositorio" | "repositório" | "r" => Ok(Kind::Repo),
+        other => err(format!("unknown kind {} (use scratch, project or repo)", other)),
+    }
+}
+
+/// `C:\x` instead of `\\?\C:\x` (what canonicalize gives on Windows).
+fn plain_path(p: PathBuf) -> PathBuf {
+    let s = p.display().to_string();
+    match s.strip_prefix(r"\\?\") {
+        Some(r) if !r.starts_with("UNC\\") => PathBuf::from(r),
+        _ => p,
+    }
+}
+
+/// Is `dir` the top folder of its own git repository? The original asks
+/// `git rev-parse --show-toplevel` (args at 0x14c871e38) and compares it with the folder
+/// (FUN_1485343a0), so a folder inside another repository doesn't count.
+pub fn is_git_toplevel(dir: &Path) -> bool {
+    let out = match Command::new("git").arg("-C").arg(dir).args(["rev-parse", "--show-toplevel"]).output() {
+        Ok(o) if o.status.success() => o,
+        _ => return false,
+    };
+    let top = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let canon = |p: &Path| fs::canonicalize(p).map(plain_path).ok();
+    match (canon(Path::new(&top)), canon(dir)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// The folder's `origin` URL: `git config --get remote.origin.url` (args at 0x14c871d68),
+/// only when the folder is its own repository's top folder.
+pub fn git_origin(dir: &Path) -> Option<String> {
+    if !is_git_toplevel(dir) {
+        return None;
+    }
+    let out = Command::new("git").arg("-C").arg(dir).args(["config", "--get", "remote.origin.url"]).output().ok()?;
+    let u = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !u.is_empty()).then_some(u)
+}
+
+fn is_drive_path(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\')
+}
+
+/// `user@host:path` (scp style)? Not when it has `://` or is a drive path, and only when no `/`
+/// comes before the first `:` (FUN_148536c60).
+pub fn is_scp_like(s: &str) -> bool {
+    if s.contains("://") || is_drive_path(s) {
+        return false;
+    }
+    match s.find(':') {
+        Some(colon) => !s[..colon].contains('/'),
+        None => false,
+    }
+}
+
+/// A remote URL cleaned for comparison (FUN_148538d00): trailing `/` removed; local paths
+/// (`file://`, `/`, `./`, `../`, `C:\`) kept as they are; otherwise a trailing `.git` dropped from
+/// `scheme://` and scp-style URLs.
+pub fn normalize_remote(url: &str) -> String {
+    let t = url.trim_end_matches('/');
+    let local = t.starts_with("file://")
+        || t.starts_with('/')
+        || (t.len() > 1 && t.starts_with("./"))
+        || t.starts_with("../")
+        || is_drive_path(t);
+    if !local && (t.contains("://") || is_scp_like(t)) {
+        if let Some(stripped) = t.strip_suffix(".git") {
+            if !stripped.is_empty() {
+                return stripped.to_string();
+            }
+        }
+    }
+    t.to_string()
+}
+
+/// `{user@}{host}{:port}/{path}` (FUN_148538850, templates 0x14c8720ea / 0x14c8720ee): the user is
+/// left out when it is `git`, the host is lower-cased, the path loses its `/` at both ends; no
+/// host or no path gives nothing.
+fn remote_key(user: &str, host: &str, port: Option<&str>, path: &str) -> Option<String> {
+    let path = path.trim_matches('/');
+    if host.is_empty() || path.is_empty() {
+        return None;
+    }
+    let user = if user.is_empty() || user == "git" { String::new() } else { format!("{}@", user) };
+    let port = port.map(|p| format!(":{}", p)).unwrap_or_default();
+    Some(format!("{}{}{}/{}", user, host.to_ascii_lowercase(), port, path))
+}
+
+/// The repository a URL points to, whatever the protocol (FUN_148535be0): `https://` (no user or
+/// password in it), `ssh://user@host/...` (a user is required) and scp-style `user@host:path`.
+/// Other schemes, or hosts in brackets, give nothing.
+pub fn remote_identity(url: &str) -> Option<String> {
+    let n = normalize_remote(url);
+    if let Some((scheme, rest)) = n.split_once("://") {
+        let scheme = scheme.to_ascii_lowercase();
+        let (auth, path) = match rest.find('/') {
+            Some(i) => (&rest[..i], &rest[i..]),
+            None => (rest, ""),
+        };
+        let (userinfo, hostport) = match auth.rsplit_once('@') {
+            Some((u, h)) => (Some(u), h),
+            None => (None, auth),
+        };
+        let (user, password) = match userinfo {
+            Some(u) => match u.split_once(':') {
+                Some((a, b)) => (a, Some(b)),
+                None => (u, None),
+            },
+            None => ("", None),
+        };
+        match scheme.as_str() {
+            "https" if user.is_empty() && password.is_none() => {}
+            "ssh" if !user.is_empty() => {}
+            _ => return None,
+        }
+        if hostport.contains('[') {
+            return None;
+        }
+        let (host, port) = match hostport.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (hostport, None),
+        };
+        return remote_key(user, host, port, path);
+    }
+    if is_scp_like(&n) {
+        let (prefix, path) = n.split_once(':')?;
+        if prefix.contains('[') || prefix.contains(']') {
+            return None;
+        }
+        let (user, host) = match prefix.split_once('@') {
+            Some((u, h)) => (u, h),
+            None => ("", prefix),
+        };
+        return remote_key(user, host, None, path);
+    }
+    None
+}
+
+/// Same repository? Equal text, then equal after `normalize_remote`, then equal identities — the
+/// three checks before "origin does not match configured url" (FUN_1485343a0).
+pub fn same_remote(a: &str, b: &str) -> bool {
+    if a == b || normalize_remote(a) == normalize_remote(b) {
+        return true;
+    }
+    matches!((remote_identity(a), remote_identity(b)), (Some(x), Some(y)) if x == y)
+}
+
+/// The original's message when they differ (string 0x14c871d98).
+pub const ORIGIN_MISMATCH: &str = "origin does not match configured url";
+
+/// Where a migrated folder goes. `taken` says whether a path is already used.
+pub fn migrate_target(root: &Path, kind: &Kind, name: &str, repo: Option<&Source>, date: &str, taken: &dyn Fn(&Path) -> bool) -> Res<(PathBuf, String)> {
+    match kind {
+        Kind::Scratch => {
+            let dated = name.len() > 11 && name.as_bytes()[4] == b'-' && name.as_bytes()[7] == b'-' && name.as_bytes()[10] == b'-';
+            let base = if dated { name.to_string() } else { format!("{}-{}", date, name) };
+            let mut folder = base.clone();
+            let mut n = 2;
+            while taken(&root.join("scratch").join(&folder)) {
+                folder = format!("{}-{}", base, n);
+                n += 1;
+            }
+            Ok((root.join("scratch").join(&folder), format!("scratch/{}", folder)))
+        }
+        Kind::Project => Ok((root.join("projects").join(name), format!("projects/{}", name))),
+        Kind::Repo => {
+            let src = repo.ok_or("a repository needs its URL")?;
+            let parent = src.path.rsplit_once('/').map(|x| x.0).unwrap_or("");
+            let rel = format!("{}/{}/{}", src.host, parent, name).replace("//", "/");
+            let mut dest = root.join("repos");
+            for part in rel.split('/').filter(|p| !p.is_empty()) {
+                dest = dest.join(part);
+            }
+            Ok((dest, format!("repos/{}", rel)))
+        }
+    }
+}
+
+fn same_volume(a: &Path, b: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let first = |p: &Path| p.components().next().map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase());
+        first(a) == first(b)
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let dev = |p: &Path| p.ancestors().find_map(|x| fs::metadata(x).ok()).map(|m| m.dev());
+        dev(a) == dev(b)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = (a, b);
+        true
+    }
+}
+
+/// Copies a folder tree (for moves to another drive). Returns how many links were skipped.
+fn copy_tree(from: &Path, to: &Path) -> Res<usize> {
+    let mut skipped = 0;
+    fs::create_dir_all(to).map_err(|e| format!("{}: {}", to.display(), e))?;
+    for entry in fs::read_dir(from).map_err(|e| format!("{}: {}", from.display(), e))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let ft = entry.file_type().map_err(|e| e.to_string())?;
+        let target = to.join(entry.file_name());
+        if ft.is_symlink() {
+            #[cfg(unix)]
+            {
+                let link = fs::read_link(entry.path()).map_err(|e| e.to_string())?;
+                std::os::unix::fs::symlink(link, &target).map_err(|e| e.to_string())?;
+                continue;
+            }
+            #[cfg(not(unix))]
+            {
+                skipped += 1;
+                continue;
+            }
+        }
+        if ft.is_dir() {
+            skipped += copy_tree(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), &target).map_err(|e| format!("{}: {}", entry.path().display(), e))?;
+        }
+    }
+    Ok(skipped)
+}
+
+/// Moves a folder; across drives it copies, then deletes the original.
+fn move_dir(from: &Path, to: &Path) -> Res<()> {
+    if let Some(p) = to.parent() {
+        fs::create_dir_all(p).map_err(|e| format!("{}: {}", p.display(), e))?;
+    }
+    match fs::rename(from, to) {
+        Ok(()) => Ok(()),
+        Err(e) if !same_volume(from, to.parent().unwrap_or(to)) => {
+            let _ = e;
+            let skipped = copy_tree(from, to).map_err(|er| {
+                let _ = remove_path(to);
+                format!("could not copy {} to {}: {}", from.display(), to.display(), er)
+            })?;
+            if skipped > 0 {
+                warn(format!("{} link(s) were not copied", skipped));
+            }
+            if let Err(er) = remove_path(from) {
+                warn(format!("copied, but the old folder could not be removed: {}", er));
+            }
+            Ok(())
+        }
+        Err(e) => err(format!(
+            "could not move {}: {} (close programs using it, such as VS Code or a terminal opened in it, and run this from another folder)",
+            from.display(),
+            e
+        )),
+    }
+}
+
+/// `dev ws migrate <FOLDER|ENTRY>`: asks scratch, project or repo (and a repo's URL), then
+/// moves the folder into the workspace's matching place.
+pub fn migrate(s: &WsSettings, source: &str, kind: Option<String>, url: Option<String>, name: Option<String>, dry_run: bool) -> Res<i32> {
+    use std::io::IsTerminal;
+    let interactive = std::io::stdin().is_terminal();
+    // The folder: a path, or the name of something already in the workspace.
+    let as_path = PathBuf::from(source);
+    let (from, old_key) = if as_path.is_dir() {
+        let p = plain_path(fs::canonicalize(&as_path).map_err(|e| format!("{}: {}", source, e))?);
+        let root = fs::canonicalize(&s.root).map(plain_path).unwrap_or_else(|_| s.root.clone());
+        let key = discover(&s.root)
+            .into_iter()
+            .find(|e| fs::canonicalize(&e.path).map(plain_path).map(|x| x == p).unwrap_or(false))
+            .map(|e| e.key);
+        if root.starts_with(&p) {
+            return err(format!("{} holds the workspace itself; pick a project folder", p.display()));
+        }
+        (p, key)
+    } else {
+        let e = pick(&s.root, source, false)
+            .map_err(|_| format!("{} is neither a folder nor a workspace entry", source))?;
+        (e.path.clone(), Some(e.key))
+    };
+    let folder_name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let origin = git_origin(&from);
+
+    let kind = match kind {
+        Some(k) => parse_kind(&k)?,
+        None => {
+            if !interactive {
+                return err("say what it is with --kind scratch, --kind project or --kind repo");
+            }
+            crate::ui::info(&format!("{} {}", crate::ui::bold("Migrating"), crate::ui::code(from.display().to_string())));
+            let items = vec![
+                format!("{}  {}", crate::ui::bold("scratch"), crate::ui::dim("throwaway folder, kept as scratch/<date>-<name>")),
+                format!("{}  {}", crate::ui::bold("project"), crate::ui::dim("your own project, kept as projects/<name>")),
+                format!("{}  {}", crate::ui::bold("repo"), crate::ui::dim("a git repository, kept as repos/<host>/<owner>/<repo>")),
+            ];
+            match crate::ui::choose("What is it?", &items) {
+                Some(i) => MIGRATE_KINDS[i].clone(),
+                None => return err("nothing moved"),
+            }
+        }
+    };
+
+    let mut repo_url = None;
+    let mut repo_src = None;
+    if kind == Kind::Repo {
+        let u = match url {
+            Some(u) => u,
+            None => {
+                let asked = if interactive {
+                    crate::ui::ask("Repository URL (github:owner/repo, https://..., git@...)", origin.as_deref())
+                } else {
+                    origin.clone()
+                };
+                asked.ok_or("a repository needs its URL: pass --url, such as --url github:owner/repo")?
+            }
+        };
+        let src = parse_source(&u, false, None)?;
+        repo_url = Some(if u.contains("://") || u.contains('@') { u.clone() } else { src.url.clone() });
+        repo_src = Some(src);
+    }
+
+    let new_name = match name {
+        Some(n) => n,
+        None if kind == Kind::Repo => repo_src.as_ref().and_then(|r| r.path.rsplit('/').next().map(String::from)).unwrap_or(folder_name.clone()),
+        None => folder_name.clone(),
+    };
+    check_name(&new_name)?;
+    let (dest, new_key) = migrate_target(&s.root, &kind, &new_name, repo_src.as_ref(), &today(), &|p: &Path| p.exists())?;
+    if fs::canonicalize(&dest).map(plain_path).map(|d| d == from).unwrap_or(false) {
+        crate::ui::success(&format!("{} is already in place ({})", crate::ui::bold(&new_name), new_key));
+        return Ok(0);
+    }
+    if dest.exists() {
+        return err(format!("{} already exists at {}", new_key, dest.display()));
+    }
+    if dry_run {
+        println!("would move {} to {}", from.display(), dest.display());
+        return Ok(0);
+    }
+    if interactive
+        && std::env::var("DEV_YES").is_err()
+        && !confirm(&format!("Move {} to {}?", from.display(), dest.display()), true)
+    {
+        return err("nothing moved");
+    }
+    ensure_root(s)?;
+    // This process must not be inside the folder it moves.
+    if std::env::current_dir().map(|c| c.starts_with(&from)).unwrap_or(false) {
+        let _ = std::env::set_current_dir(&s.root);
+    }
+    let spin = crate::ui::Spinner::start(format!("moving {} to {}", crate::ui::bold(&folder_name), new_key));
+    if let Err(e) = move_dir(&from, &dest) {
+        spin.fail(format!("could not move {}", folder_name));
+        return Err(e);
+    }
+    spin.clear();
+
+    // A repository keeps (or gets) its URL as `origin`.
+    if let Some(u) = &repo_url {
+        if git_available() {
+            let git = |args: &[&str]| Command::new("git").arg("-C").arg(&dest).args(args).output().map(|o| o.status.success()).unwrap_or(false);
+            if !is_git_toplevel(&dest) {
+                if git(&["init", "-q"]) && git(&["remote", "add", "origin", u]) {
+                    crate::ui::info(&format!("git started in it, with origin {}", crate::ui::code(u)));
+                }
+            } else {
+                match &origin {
+                    None => {
+                        if git(&["remote", "add", "origin", u]) {
+                            crate::ui::info(&format!("origin set to {}", crate::ui::code(u)));
+                        }
+                    }
+                    Some(o) if !same_remote(o, u) => {
+                        crate::ui::warn(&format!("{}: {} vs {}", ORIGIN_MISMATCH, o, u));
+                        if interactive && confirm(&format!("Change its origin to {}?", u), false) && git(&["remote", "set-url", "origin", u]) {
+                            crate::ui::info(&format!("origin changed to {}", crate::ui::code(u)));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let mut reg = Registry::load(&s.root);
+    let mut meta = old_key.as_ref().and_then(|k| reg.entries.remove(k)).unwrap_or_default();
+    if meta.created == 0 {
+        meta.created = now_secs();
+    }
+    meta.last_used = now_secs();
+    match &repo_url {
+        Some(u) => meta.source = u.clone(),
+        None if kind != Kind::Repo => meta.source.clear(),
+        None => {}
+    }
+    reg.entries.insert(new_key.clone(), meta);
+    reg.save(&s.root)?;
+    crate::ui::success(&format!("{} moved to {} {}", crate::ui::bold(&folder_name), crate::ui::cyan(&new_key), crate::ui::dim(format!("({})", kind.label()))));
+    let short = new_key.rsplit('/').next().unwrap_or(&new_key).to_string();
+    crate::ui::info(&format!("{} {}", crate::ui::dim("open it with"), crate::ui::code(format!("dev ws code {}", short))));
+    if std::env::var("PWD").map(|c| Path::new(&c).starts_with(&from)).unwrap_or(false) {
+        crate::ui::warn("your terminal is still in the old folder; cd to the new one");
+    }
+    println!("{}", dest.display());
+    Ok(0)
+}
+
 fn import_one(s: &WsSettings, source: &str, o: &ImportOpts) -> Res<PathBuf> {
     let src = parse_source(source, o.ssh, o.host.as_deref())?;
     let mut rel = format!("{}/{}", src.host, src.path);
@@ -866,6 +1302,11 @@ fn import_one(s: &WsSettings, source: &str, o: &ImportOpts) -> Res<PathBuf> {
     }
     let dest = s.root.join("repos").join(rel.replace('/', "\\"));
     if dest.join(".git").exists() {
+        if let Some(o) = git_origin(&dest) {
+            if !same_remote(&o, &src.url) {
+                warn(format!("{} at {}: {} ({} vs {})", rel, dest.display(), ORIGIN_MISMATCH, o, src.url));
+            }
+        }
         info(format!("{} is already imported at {}", rel, dest.display()));
         return Ok(dest);
     }
@@ -1364,6 +1805,57 @@ mod tests {
 
     fn entry(kind: Kind, name: &str) -> Entry {
         Entry { key: format!("{}/{}", kind.folder(), name), kind, name: name.into(), path: PathBuf::from(name) }
+    }
+
+    #[test]
+    fn remote_rules() {
+        assert_eq!(normalize_remote("https://github.com/jdx/mise.git/"), "https://github.com/jdx/mise");
+        assert_eq!(normalize_remote("git@github.com:jdx/mise.git"), "git@github.com:jdx/mise");
+        assert_eq!(normalize_remote("/srv/repos/app.git"), "/srv/repos/app.git");
+        assert_eq!(normalize_remote("C:\\repos\\app.git"), "C:\\repos\\app.git");
+        assert!(is_scp_like("git@github.com:jdx/mise"));
+        assert!(!is_scp_like("https://github.com/jdx/mise"));
+        assert!(!is_scp_like("C:/repos/app"));
+        assert!(!is_scp_like("some/dir:with-colon"));
+        let id = Some("github.com/jdx/mise".to_string());
+        assert_eq!(remote_identity("https://GitHub.com/jdx/mise.git"), id);
+        assert_eq!(remote_identity("git@github.com:jdx/mise.git"), id);
+        assert_eq!(remote_identity("ssh://git@github.com/jdx/mise"), id);
+        assert_eq!(remote_identity("ssh://me@host:2222/a/b"), Some("me@host:2222/a/b".into()));
+        assert_eq!(remote_identity("http://github.com/jdx/mise"), None);
+        assert_eq!(remote_identity("https://user@github.com/jdx/mise"), None);
+        assert_eq!(remote_identity("ssh://github.com/jdx/mise"), None);
+        assert!(same_remote("https://github.com/jdx/mise", "git@github.com:jdx/mise.git"));
+        assert!(same_remote("https://github.com/jdx/mise/", "https://github.com/jdx/mise.git"));
+        assert!(!same_remote("https://github.com/jdx/mise", "https://github.com/jdx/other"));
+        assert!(!same_remote("https://github.com/jdx/mise", "https://gitlab.com/jdx/mise"));
+    }
+
+    #[test]
+    fn migrate_places() {
+        let root = Path::new("W");
+        let none = |_: &Path| false;
+        let (d, k) = migrate_target(root, &Kind::Project, "app", None, "2026-11-12", &none).unwrap();
+        assert_eq!((d, k.as_str()), (root.join("projects").join("app"), "projects/app"));
+        let (_, k) = migrate_target(root, &Kind::Scratch, "test", None, "2026-11-12", &none).unwrap();
+        assert_eq!(k, "scratch/2026-11-12-test");
+        let (_, k) = migrate_target(root, &Kind::Scratch, "2026-01-02-old", None, "2026-11-12", &none).unwrap();
+        assert_eq!(k, "scratch/2026-01-02-old");
+        let taken = |p: &Path| p.ends_with("2026-11-12-test");
+        let (_, k) = migrate_target(root, &Kind::Scratch, "test", None, "2026-11-12", &taken).unwrap();
+        assert_eq!(k, "scratch/2026-11-12-test-2");
+        let src = parse_source("github:jdx/mise", false, None).unwrap();
+        let (d, k) = migrate_target(root, &Kind::Repo, "mise", Some(&src), "x", &none).unwrap();
+        assert_eq!(k, "repos/github.com/jdx/mise");
+        assert_eq!(d, root.join("repos").join("github.com").join("jdx").join("mise"));
+        let src = parse_source("https://gitlab.com/group/sub/tool.git", false, None).unwrap();
+        let (_, k) = migrate_target(root, &Kind::Repo, "my-tool", Some(&src), "x", &none).unwrap();
+        assert_eq!(k, "repos/gitlab.com/group/sub/my-tool");
+        assert!(migrate_target(root, &Kind::Repo, "x", None, "x", &none).is_err());
+        assert_eq!(parse_kind("Scrapp").unwrap(), Kind::Scratch);
+        assert_eq!(parse_kind("projeto").unwrap(), Kind::Project);
+        assert_eq!(parse_kind("repo").unwrap(), Kind::Repo);
+        assert!(parse_kind("other").is_err());
     }
 
     #[test]

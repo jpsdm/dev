@@ -37,6 +37,7 @@ pub const WORKSPACE_SUMMARY: &[(&str, &str)] = &[
     ("import", "Clone github:/gitlab: repos (--all for a user)"),
     ("sync", "Fast-forward imported repos"),
     ("code", "Open a project or repo in VS Code"),
+    ("migrate", "Move a folder in as scratch, project or repo"),
     ("clean", "Remove gitignored files from idle repos"),
     ("auto-clean", "Turn automatic cleanup on or off"),
 ];
