@@ -1228,6 +1228,28 @@ fn is_posix_shell(sh: &str) -> bool {
     matches!(sh, "bash" | "zsh" | "sh" | "fish")
 }
 
+/// The variable that keeps the PATH from before activation. POSIX shells need their own: a
+/// bash opened from an activated pwsh inherits pwsh's variable, whose PATH lacks Git Bash's
+/// /usr/bin, and rebuilding from it would lose sed, ls and the rest.
+fn orig_path_var(sh: &str) -> &'static str {
+    if is_posix_shell(sh) {
+        "__DEV_ORIG_PATH_POSIX"
+    } else {
+        "__DEV_ORIG_PATH"
+    }
+}
+
+/// The PATH that hook-env rebuilds from: the one saved for this kind of shell, else the current one.
+fn base_path(sh: &str, var: impl Fn(&str) -> Option<String>) -> String {
+    var(orig_path_var(sh)).or_else(|| var("PATH")).unwrap_or_default()
+}
+
+/// Saves PATH on the first activation only (the original's bash script, 0x14b5e28c0).
+fn posix_save_path_line(sh: &str) -> String {
+    let v = orig_path_var(sh);
+    format!("if [ -z \"${{{v}:-}}\" ]; then export {v}=\"$PATH\"; fi")
+}
+
 /// The line that sets PATH in a shell; Git Bash / MSYS on Windows gets /c/... paths joined with `:`.
 fn path_line(sh: &str, paths: &[PathBuf]) -> String {
     let full = runtime::full_path(paths);
@@ -1282,9 +1304,9 @@ fn activate(shell: Option<String>) -> Res<i32> {
         "bash" | "zsh" | "sh" => {
             let e = if cfg!(windows) { to_posix_path(&exe) } else { exe.clone() };
             let e = e.replace('\'', "'\\''");
-            // Like the original's bash script (0x14b5e28c0): save PATH on first activation only,
-            // and give back the previous command's exit status from the hook.
-            println!("if [ -z \"${{__DEV_ORIG_PATH:-}}\" ]; then export __DEV_ORIG_PATH=\"$PATH\"; fi");
+            // Like the original's bash script: save PATH once, and give back the previous
+            // command's exit status from the hook.
+            println!("{}", posix_save_path_line(&sh));
             println!(
                 "_dev_hook() {{ local previous_exit_status=$?; eval \"$('{}' hook-env -s {})\"; return $previous_exit_status; }}",
                 e,
@@ -1328,7 +1350,7 @@ fn activate(shell: Option<String>) -> Res<i32> {
 /// Called at every prompt: rebuilds PATH from the PATH dev first saw, so entries don't pile up.
 fn hook_env(shell: Option<String>) -> Res<i32> {
     let sh = shell.unwrap_or_else(default_shell);
-    let base = std::env::var("__DEV_ORIG_PATH").unwrap_or_else(|_| std::env::var("PATH").unwrap_or_default());
+    let base = base_path(&sh, |k| std::env::var(k).ok());
     std::env::set_var("PATH", &base);
     let cfg = match Config::load(&cwd()?) {
         Ok(c) => c,
@@ -1340,7 +1362,7 @@ fn hook_env(shell: Option<String>) -> Res<i32> {
     track(&cfg);
     let act = runtime::active_tools(&cfg, &[]);
     let (vars, paths) = runtime::env_vars(&cfg, &act);
-    println!("{}", export_line(&sh, "__DEV_ORIG_PATH", &base));
+    println!("{}", export_line(&sh, orig_path_var(&sh), &base));
     println!("{}", path_line(&sh, &paths));
     // Variables dev set at the last prompt that no longer apply (JAVA_HOME after leaving a
     // Java project) are removed, or given back the value the shell had before dev set them.
@@ -1629,7 +1651,7 @@ fn settings_cmd(cmd: SettingsCmd) -> Res<i32> {
 fn doctor() -> Res<i32> {
     let mut problems: Vec<String> = vec![];
     println!("version: {}", version_line());
-    println!("activated: {}", if std::env::var("__DEV_ORIG_PATH").is_ok() { "yes" } else { "no" });
+    println!("activated: {}", if ["__DEV_ORIG_PATH", "__DEV_ORIG_PATH_POSIX"].iter().any(|v| std::env::var(v).is_ok()) { "yes" } else { "no" });
     println!();
     println!("dirs:");
     println!("  data: {}", display_path(&data_dir()));
@@ -1719,6 +1741,34 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn bash_opened_from_pwsh_keeps_its_own_path() {
+        // What a Git Bash started from an activated pwsh sees.
+        let env = |k: &str| match k {
+            "__DEV_ORIG_PATH" => Some(r"C:\Windows\System32".to_string()),
+            "PATH" => Some(r"C:\Git\usr\bin;C:\Windows\System32".to_string()),
+            _ => None,
+        };
+        for sh in ["bash", "zsh", "sh", "fish"] {
+            assert_eq!(base_path(sh, env), r"C:\Git\usr\bin;C:\Windows\System32", "{sh}");
+        }
+        assert_eq!(base_path("pwsh", env), r"C:\Windows\System32");
+        assert_eq!(
+            posix_save_path_line("bash"),
+            r#"if [ -z "${__DEV_ORIG_PATH_POSIX:-}" ]; then export __DEV_ORIG_PATH_POSIX="$PATH"; fi"#
+        );
+    }
+
+    #[test]
+    fn saved_path_wins_over_the_current_one() {
+        let env = |k: &str| match k {
+            "__DEV_ORIG_PATH_POSIX" => Some("saved".to_string()),
+            "PATH" => Some("current".to_string()),
+            _ => None,
+        };
+        assert_eq!(base_path("bash", env), "saved");
     }
 
     #[test]

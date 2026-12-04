@@ -585,7 +585,7 @@ keep = [".env", ".env.*", "*.local.*", "*.local", ".idea", ".vscode"]
 | `XDG_CONFIG_HOME` / `XDG_DATA_HOME` | respeitadas no Linux/macOS |
 
 Variáveis que o dev define: `PATH`, `JAVA_HOME`, `MAVEN_HOME`, `ANT_HOME`, `GOROOT`, as de `[env]`, e internas
-(`__DEV_ORIG_PATH`, `__DEV_VARS`, `__DEV_SAVED_*`) usadas para desfazer ao sair da pasta.
+(`__DEV_ORIG_PATH`, `__DEV_ORIG_PATH_POSIX` no bash/zsh/fish, `__DEV_VARS`, `__DEV_SAVED_*`) usadas para desfazer ao sair da pasta.
 
 ## Pastas usadas
 
