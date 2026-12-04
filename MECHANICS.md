@@ -90,6 +90,30 @@ its **embedded aqua registry** carries both download records (read from the bina
 | Windows user environment (JAVA/MAVEN/ANT_HOME + `%VAR%\bin`) | global version (`use -g`, or `use` writing the global config): always written; `install` (also when already installed) and project `use`: written only when the variable is missing or its folder no longer exists | person's report (round 8) |
 | PATH | `<install>/bin` | records' `bin/mvn`, `bin/ant` |
 
+## Nerd Fonts (`dev add font`, new in dev — the original has no fonts feature)
+
+| Rule | Value | Source |
+|---|---|---|
+| Font list | GitHub release of `ryanoasis/nerd-fonts` (`/releases/latest` or `/releases/tags/<tag>`), assets ending `.zip` (Windows) or `.tar.xz` (Linux/macOS), without `FontPatcher`; cached 24 h; `GITHUB_TOKEN` used | person's request (round 11); estimated |
+| Offline list | 70 archive names of Nerd Fonts 3.x | estimated |
+| Picker layout | title (with "(N marked)"), `Filter: ` + typed text + a reversed space as cursor, `  ↑ more above` when scrolled, the rows, `  ↓ more below` when more follow, a dim help line | mise's own picker `FUN_147debec0` (`crates\mise-interactive-config\src\picker.rs`): strings `0x14c808b20` (`Filter: `), `0x14c808b28` (cursor, reversed), `0x14c808b2d`, `0x14c808b3d`, help `0x14c808b4d` |
+| Rows shown | console window rows (Bottom − Top) − 5, i.e. rows − 6; none under 6 rows (dev keeps 3) | `FUN_147debec0` (`GetConsoleScreenBufferInfo`, `- 5`, `< 6 → 0`) |
+| Help line | `Type to filter • ↑/↓ select • [←/→ page •] Space mark • Ctrl+A mark all • Enter install • Esc cancel`; while a filter is typed the last item is `Esc clear filter`; `←/→ page` only with more than one page | mise picker help `0x14c808b4d`; demand multiselect help `FUN_147381260` (`↑/↓/k/j up/down`, `←/→/h/l prev/next page` only when pages ≥ 2, `x/… toggle`, `a toggle all`, `/ filter`, `esc clear filter` only with a filter, `enter confirm`; strings `0x14c71ecf8`…`0x14c71ed4f`); separator ` • ` (`0x14abd9720`) |
+| Keys | ↑/↓ move (wrap), ←/→ and PgUp/PgDn page, Home/End, Space mark, Ctrl+A mark all shown, typing filters (any case), Backspace, Enter (nothing marked → the item under the cursor), Esc clears the filter or else cancels, Ctrl+C cancels | demand multiselect (`FUN_147381260`) and mise picker (`FUN_147debec0`); dev uses Space/Ctrl+A instead of demand's x/a because letters filter, as in mise's picker |
+| Other demand help (single choice) | `↑/↓/k/j up/down`, `←/→/h/l prev/next page` (pages ≥ 2), `/ filter` or `esc clear filter`, `enter confirm` | `FUN_14738a930` (`0x14738cf75`…`0x14738d14e`) |
+| Raw keys | Windows: console input without line/echo/Ctrl+C processing, with `ENABLE_VIRTUAL_TERMINAL_INPUT` (0x200), old input flushed; Linux/macOS: `stty -icanon -echo -isig -ixon min 1 time 0`, restored with `stty -g` | Windows console API; POSIX stty |
+| No key-by-key terminal | numbered list, then numbers or names separated by spaces/commas | estimated |
+| Name matching | exact (any case, spaces/`_`/`-` ignored), else the only one starting with it, else the only one containing it | estimated |
+| Install folder | Windows `%LOCALAPPDATA%\Microsoft\Windows\Fonts`; macOS `~/Library/Fonts`; Linux `$XDG_DATA_HOME/fonts/NerdFonts` (`~/.local/share/...`); `DEV_FONTS_DIR` overrides (no registration then) | per-user font folders of each system |
+| Files | every `.ttf` of the archive (its `.otf` when there's no `.ttf`) | estimated |
+| Windows registration | `HKCU\Software\Microsoft\Windows NT\CurrentVersion\Fonts` value `<full name> (TrueType) or (OpenType)` = path; `AddFontResourceW`; then `WM_FONTCHANGE` (0x1D) broadcast with `SendMessageTimeout` (2 s) | Windows font API |
+| Linux | `fc-cache -f <dir>` when fontconfig is there | fontconfig |
+| Font names | read from the file's `name` table: typographic family (ID 16) else family (ID 1); full name (ID 4); Windows English names first | OpenType `name` table |
+| VS Code families | editor: the family ending `Nerd Font`; terminal: the one ending `Nerd Font Mono` | Nerd Fonts naming |
+| VS Code example | `editor.fontFamily` = `'<font>', <VS Code default>`, `editor.fontLigatures` = true, `terminal.integrated.fontFamily` = `'<font> Mono'` | person's request (round 11) |
+| VS Code defaults kept as fallback | Windows `Consolas, 'Courier New', monospace`; macOS `Menlo, Monaco, 'Courier New', monospace`; Linux `'Droid Sans Mono', 'monospace', monospace` | VS Code's default editor font per system |
+| Record | `<dev data>/nerd-fonts.json`: release, files, families per font (marks "installed", skips reinstalling without `--force`) | estimated |
+
 ## Certificates (`dev add cacert`, new in dev)
 
 | Rule | Value | Source |

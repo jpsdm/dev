@@ -726,6 +726,103 @@
       "group": "workspace",
       "value": "origin does not match configured url",
       "source": "string 0x14c871d98"
+    },
+    {
+      "name": "nerd fonts repository",
+      "group": "fonts",
+      "value": "ryanoasis/nerd-fonts",
+      "source": "person's request (round 11)"
+    },
+    {
+      "name": "font archive",
+      "group": "fonts",
+      "value": ".zip on Windows, .tar.xz elsewhere",
+      "estimated": true
+    },
+    {
+      "name": "font list cache",
+      "group": "fonts",
+      "value": 24,
+      "unit": "hours",
+      "estimated": true
+    },
+    {
+      "name": "picker page rows",
+      "group": "fonts",
+      "value": "console rows - 6 (window Bottom - Top - 5), at least 3 in dev",
+      "source": "FUN_147debec0"
+    },
+    {
+      "name": "picker allows several fonts",
+      "group": "fonts",
+      "value": true,
+      "source": "person's request (round 11)"
+    },
+    {
+      "name": "VS Code example shown after install",
+      "group": "fonts",
+      "value": true,
+      "source": "person's request (round 11)"
+    },
+    {
+      "name": "Windows font folder",
+      "group": "fonts",
+      "value": "%LOCALAPPDATA%\\Microsoft\\Windows\\Fonts",
+      "estimated": true
+    },
+    {
+      "name": "Windows font registry key",
+      "group": "fonts",
+      "value": "HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts",
+      "estimated": true
+    },
+    {
+      "name": "Linux font folder",
+      "group": "fonts",
+      "value": "~/.local/share/fonts/NerdFonts",
+      "estimated": true
+    },
+    {
+      "name": "macOS font folder",
+      "group": "fonts",
+      "value": "~/Library/Fonts",
+      "estimated": true
+    },
+    {
+      "name": "font family name source",
+      "group": "fonts",
+      "value": "name table ID 16, else ID 1",
+      "estimated": true
+    },
+    {
+      "name": "picker filter label",
+      "group": "fonts",
+      "value": "Filter: ",
+      "source": "string 0x14c808b20 (FUN_147debec0)"
+    },
+    {
+      "name": "picker scroll marks",
+      "group": "fonts",
+      "value": "  ↑ more above / ↓ more below",
+      "source": "strings 0x14c808b2d, 0x14c808b3d"
+    },
+    {
+      "name": "picker help separator",
+      "group": "fonts",
+      "value": " • ",
+      "source": "string 0x14abd9720 (demand help)"
+    },
+    {
+      "name": "picker help items",
+      "group": "fonts",
+      "value": "Type to filter, ↑/↓ select, ←/→ page (several pages), Space mark, Ctrl+A mark all, Enter install, Esc cancel / Esc clear filter",
+      "source": "mise picker 0x14c808b4d; demand multiselect FUN_147381260"
+    },
+    {
+      "name": "Esc with a filter",
+      "group": "fonts",
+      "value": "clears the filter (the list stays open)",
+      "source": "demand multiselect help \"esc clear filter\" (FUN_147381260)"
     }
   ]
 }

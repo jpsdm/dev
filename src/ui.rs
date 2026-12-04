@@ -142,6 +142,11 @@ mod win {
     type Handle = *mut core::ffi::c_void;
     const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
     const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+    const STD_INPUT_HANDLE: u32 = -10i32 as u32;
+    const ENABLE_PROCESSED_INPUT: u32 = 0x0001;
+    const ENABLE_LINE_INPUT: u32 = 0x0002;
+    const ENABLE_ECHO_INPUT: u32 = 0x0004;
+    const ENABLE_VIRTUAL_TERMINAL_INPUT: u32 = 0x0200;
     const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 0x0004;
 
     #[repr(C)]
@@ -174,6 +179,7 @@ mod win {
         fn GetConsoleMode(h: Handle, mode: *mut u32) -> i32;
         fn SetConsoleMode(h: Handle, mode: u32) -> i32;
         fn GetConsoleScreenBufferInfo(h: Handle, info: *mut BufferInfo) -> i32;
+        fn FlushConsoleInputBuffer(h: Handle) -> i32;
     }
 
     pub fn enable_vt() -> bool {
@@ -213,6 +219,46 @@ mod win {
             (w > 0).then_some(w as usize)
         }
     }
+
+    pub fn height() -> Option<usize> {
+        unsafe {
+            let h = GetStdHandle(STD_ERROR_HANDLE);
+            let mut info = BufferInfo::default();
+            if h.is_null() || GetConsoleScreenBufferInfo(h, &mut info) == 0 {
+                return None;
+            }
+            let r = info.window.bottom - info.window.top + 1;
+            (r > 0).then_some(r as usize)
+        }
+    }
+
+    /// Key-by-key input: no line editing, echo or Ctrl+C signal; keys arrive as VT sequences.
+    /// Returns the old mode.
+    pub fn raw_input() -> Option<u32> {
+        unsafe {
+            let h = GetStdHandle(STD_INPUT_HANDLE);
+            let mut old = 0u32;
+            if h.is_null() || h as isize == -1 || GetConsoleMode(h, &mut old) == 0 {
+                return None;
+            }
+            let mode = (old & !(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT)) | ENABLE_VIRTUAL_TERMINAL_INPUT;
+            if SetConsoleMode(h, mode) == 0 {
+                return None;
+            }
+            // Keys typed before the list appeared would act on it unseen: drop them.
+            FlushConsoleInputBuffer(h);
+            Some(old)
+        }
+    }
+
+    pub fn restore_input(old: u32) {
+        unsafe {
+            let h = GetStdHandle(STD_INPUT_HANDLE);
+            if !h.is_null() {
+                SetConsoleMode(h, old);
+            }
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -237,6 +283,12 @@ mod unix_size {
         let mut ws = WinSize::default();
         let r = unsafe { ioctl(2, TIOCGWINSZ, &mut ws as *mut WinSize) };
         (r == 0 && ws.cols > 0).then_some(ws.cols as usize)
+    }
+
+    pub fn height() -> Option<usize> {
+        let mut ws = WinSize::default();
+        let r = unsafe { ioctl(2, TIOCGWINSZ, &mut ws as *mut WinSize) };
+        (r == 0 && ws.rows > 0).then_some(ws.rows as usize)
     }
 }
 
@@ -586,6 +638,377 @@ fn quiet() -> bool {
     std::env::var("DEV_QUIET").map(|v| v == "1").unwrap_or(false)
 }
 
+
+/// Terminal rows: LINES, then the console's own size, then 24.
+pub fn height() -> usize {
+    if let Some(c) = env("LINES").and_then(|c| c.trim().parse::<usize>().ok()).filter(|c| *c > 5) {
+        return c;
+    }
+    #[cfg(windows)]
+    let h = win::height();
+    #[cfg(unix)]
+    let h = unix_size::height();
+    #[cfg(not(any(windows, unix)))]
+    let h: Option<usize> = None;
+    h.unwrap_or(24)
+}
+
+/// Key-by-key input without echo (for the picker); the old mode comes back when dropped.
+pub struct RawMode {
+    #[cfg(windows)]
+    old: u32,
+    #[cfg(unix)]
+    saved: String,
+}
+
+impl RawMode {
+    pub fn enter() -> Option<RawMode> {
+        if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() || !enable_vt() {
+            return None;
+        }
+        #[cfg(windows)]
+        {
+            win::raw_input().map(|old| RawMode { old })
+        }
+        #[cfg(unix)]
+        {
+            let tty = || std::fs::File::open("/dev/tty").ok();
+            let out = std::process::Command::new("stty").arg("-g").stdin(tty()?).output().ok()?;
+            let saved = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !out.status.success() || saved.is_empty() {
+                return None;
+            }
+            let ok = std::process::Command::new("stty")
+                .args(["-icanon", "-echo", "-isig", "-ixon", "min", "1", "time", "0"])
+                .stdin(tty()?)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            ok.then_some(RawMode { saved })
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            None
+        }
+    }
+}
+
+impl Drop for RawMode {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        win::restore_input(self.old);
+        #[cfg(unix)]
+        if let Ok(tty) = std::fs::File::open("/dev/tty") {
+            let _ = std::process::Command::new("stty").arg(&self.saved).stdin(tty).status();
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Key {
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+    Space,
+    Enter,
+    Backspace,
+    Escape,
+    Cancel,
+    ToggleAll,
+    Char(char),
+}
+
+/// Turns what the terminal sent into keys (VT sequences on every platform).
+pub fn parse_keys(input: &str) -> Vec<Key> {
+    let mut keys = vec![];
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        i += 1;
+        match c {
+            '\x1b' => {
+                if i < chars.len() && (chars[i] == '[' || chars[i] == 'O') {
+                    let mut j = i + 1;
+                    let mut seq = String::new();
+                    while j < chars.len() {
+                        seq.push(chars[j]);
+                        j += 1;
+                        if chars[j - 1].is_ascii_alphabetic() || chars[j - 1] == '~' {
+                            break;
+                        }
+                    }
+                    i = j;
+                    match seq.as_str() {
+                        "A" => keys.push(Key::Up),
+                        "B" => keys.push(Key::Down),
+                        "D" => keys.push(Key::PageUp),
+                        "C" => keys.push(Key::PageDown),
+                        "5~" => keys.push(Key::PageUp),
+                        "6~" => keys.push(Key::PageDown),
+                        "H" | "1~" | "7~" => keys.push(Key::Home),
+                        "F" | "4~" | "8~" => keys.push(Key::End),
+                        _ => {}
+                    }
+                } else {
+                    keys.push(Key::Escape);
+                }
+            }
+            '\r' | '\n' => keys.push(Key::Enter),
+            ' ' => keys.push(Key::Space),
+            '\x7f' | '\x08' => keys.push(Key::Backspace),
+            '\x03' => keys.push(Key::Cancel),
+            '\x01' => keys.push(Key::ToggleAll),
+            c if !c.is_control() => keys.push(Key::Char(c)),
+            _ => {}
+        }
+    }
+    keys
+}
+
+/// The picker's state, kept apart from the terminal so it can be tested.
+pub struct Picker {
+    pub labels: Vec<String>,
+    pub chosen: Vec<bool>,
+    pub filter: String,
+    pub cursor: usize,
+    pub top: usize,
+}
+
+impl Picker {
+    pub fn new(labels: Vec<String>) -> Picker {
+        let n = labels.len();
+        Picker { labels, chosen: vec![false; n], filter: String::new(), cursor: 0, top: 0 }
+    }
+
+    /// Indexes of the items the filter lets through.
+    pub fn visible(&self) -> Vec<usize> {
+        let f = self.filter.to_lowercase();
+        (0..self.labels.len()).filter(|i| f.is_empty() || self.labels[*i].to_lowercase().contains(&f)).collect()
+    }
+
+    /// Applies one key; Some(true) = done, Some(false) = cancelled.
+    pub fn key(&mut self, k: Key, page: usize) -> Option<bool> {
+        let vis = self.visible();
+        let last = vis.len().saturating_sub(1);
+        match k {
+            Key::Up => self.cursor = if self.cursor == 0 { last } else { self.cursor - 1 },
+            Key::Down => self.cursor = if self.cursor >= last { 0 } else { self.cursor + 1 },
+            Key::PageUp => self.cursor = self.cursor.saturating_sub(page),
+            Key::PageDown => self.cursor = (self.cursor + page).min(last),
+            Key::Home => self.cursor = 0,
+            Key::End => self.cursor = last,
+            Key::Space => {
+                if let Some(&i) = vis.get(self.cursor) {
+                    self.chosen[i] = !self.chosen[i];
+                }
+            }
+            Key::ToggleAll => {
+                let all = vis.iter().all(|&i| self.chosen[i]);
+                for &i in &vis {
+                    self.chosen[i] = !all;
+                }
+            }
+            Key::Enter => {
+                // Enter with nothing marked takes the item under the cursor.
+                if !self.chosen.iter().any(|c| *c) {
+                    match vis.get(self.cursor) {
+                        Some(&i) => self.chosen[i] = true,
+                        None => return None,
+                    }
+                }
+                return Some(true);
+            }
+            // demand's multiselect: "esc clear filter" while there is a filter; mise's picker:
+            // "Esc cancel" otherwise.
+            Key::Escape if !self.filter.is_empty() => {
+                self.filter.clear();
+                self.cursor = 0;
+            }
+            Key::Escape | Key::Cancel => return Some(false),
+            Key::Backspace => {
+                self.filter.pop();
+                self.cursor = 0;
+            }
+            Key::Char(c) => {
+                self.filter.push(c);
+                self.cursor = 0;
+            }
+        }
+        let n = self.visible().len();
+        if n == 0 {
+            self.cursor = 0;
+        } else if self.cursor >= n {
+            self.cursor = n - 1;
+        }
+        if self.cursor < self.top {
+            self.top = self.cursor;
+        } else if self.cursor >= self.top + page {
+            self.top = self.cursor + 1 - page;
+        }
+        None
+    }
+
+    pub fn selected(&self) -> Vec<usize> {
+        (0..self.labels.len()).filter(|i| self.chosen[*i]).collect()
+    }
+}
+
+/// mise's picker (FUN_147debec0, crates\mise-interactive-config\src\picker.rs) shows the
+/// console's window rows (Bottom - Top) minus 5 items, none under 6 rows; dev keeps at least 3.
+pub fn picker_rows(window_rows: usize) -> usize {
+    window_rows.saturating_sub(6).max(3)
+}
+/// Strings of mise's picker: 0x14c808b20, 0x14c808b2d, 0x14c808b3d.
+pub const FILTER_LABEL: &str = "Filter: ";
+pub const MORE_ABOVE: &str = "  ↑ more above";
+pub const MORE_BELOW: &str = "  ↓ more below";
+/// Help items are joined like demand's ("confirm • ", 0x14abd9720).
+pub const HELP_SEPARATOR: &str = " • ";
+
+/// The help line: mise's picker wording ("Type to filter • ↑/↓ select • Enter add • Esc cancel",
+/// 0x14c808b4d) with demand's multiselect keys (toggle, toggle all, prev/next page only when there
+/// are several pages, "esc clear filter" while filtering — FUN_147381260).
+pub fn picker_help(filtering: bool, pages: bool) -> String {
+    let mut items = vec!["Type to filter", "↑/↓ select"];
+    if pages {
+        items.push("←/→ page");
+    }
+    items.extend(["Space mark", "Ctrl+A mark all", "Enter install"]);
+    items.push(if filtering { "Esc clear filter" } else { "Esc cancel" });
+    items.join(HELP_SEPARATOR)
+}
+
+/// Lets the person mark several items with the arrow keys and Space, then Enter. Typing filters
+/// the list. `details` are shown dimmed after each label. None when cancelled. Without a terminal
+/// that can do this, falls back to typing numbers or names.
+pub fn multi_select(title: &str, labels: &[String], details: &[String]) -> Option<Vec<usize>> {
+    use std::io::Read;
+    if labels.is_empty() {
+        return None;
+    }
+    let raw = match RawMode::enter() {
+        Some(r) => r,
+        None => return multi_select_typed(title, labels, details),
+    };
+    let mut p = Picker::new(labels.to_vec());
+    let page = picker_rows(height()).min(labels.len());
+    // title, filter, "more above", the rows, "more below", help
+    let lines = page + 5;
+    let w = width().saturating_sub(1).max(20);
+    let mut err = std::io::stderr();
+    let _ = write!(err, "\x1b[?25l");
+    let mut first = true;
+    let result = loop {
+        let vis = p.visible();
+        let mut frame = String::new();
+        if !first {
+            frame.push_str(&format!("\x1b[{}F", lines));
+        }
+        first = false;
+        let count = p.selected().len();
+        let marked = if count > 0 { format!(" {}", green(format!("({} marked)", count))) } else { String::new() };
+        frame.push_str(&format!("\x1b[2K{} {}{}\n", prefix(), bold(title), marked));
+        // "Filter: " then the text and a reversed space as the cursor (0x14c808b20, 0x14c808b28).
+        frame.push_str(&format!("\x1b[2K  {}{}{}\n", bold(FILTER_LABEL), cyan(&p.filter), paint("7", " ")));
+        frame.push_str("\x1b[2K");
+        if p.top > 0 {
+            frame.push_str(&dim(MORE_ABOVE));
+        }
+        frame.push('\n');
+        for row in 0..page {
+            frame.push_str("\x1b[2K");
+            if let Some(&i) = vis.get(p.top + row) {
+                let here = p.top + row == p.cursor;
+                let mark = if p.chosen[i] { green(if unicode() { "◉" } else { "[x]" }) } else { dim(if unicode() { "○" } else { "[ ]" }) };
+                let pointer = if here { cyan(">") } else { " ".to_string() };
+                let label = if here { paint("1;32", &labels[i]) } else { labels[i].clone() };
+                let detail = details.get(i).map(|d| format!("  {}", dim(d))).unwrap_or_default();
+                frame.push_str(&fit(&format!(" {} {} {}{}", pointer, mark, label, detail), w));
+            } else if row == 0 && vis.is_empty() {
+                frame.push_str(&dim("  nothing matches"));
+            }
+            frame.push('\n');
+        }
+        frame.push_str("\x1b[2K");
+        if p.top + page < vis.len() {
+            frame.push_str(&dim(MORE_BELOW));
+        }
+        frame.push('\n');
+        frame.push_str(&format!("\x1b[2K  {}\n", fit(&dim(picker_help(!p.filter.is_empty(), vis.len() > page)), w)));
+        let _ = write!(err, "{}", frame);
+        let _ = err.flush();
+        // Wait for keys.
+        let mut buf = [0u8; 64];
+        let n = match std::io::stdin().read(&mut buf) {
+            Ok(0) | Err(_) => break None,
+            Ok(n) => n,
+        };
+        if let Some(trace) = env("DEV_PICKER_TRACE") {
+            use std::io::Write as _;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(trace) {
+                let _ = writeln!(f, "{:?}", String::from_utf8_lossy(&buf[..n]));
+            }
+        }
+        let mut done = None;
+        for k in parse_keys(&String::from_utf8_lossy(&buf[..n])) {
+            if let Some(d) = p.key(k, page) {
+                done = Some(d);
+                break;
+            }
+        }
+        match done {
+            Some(true) => break Some(p.selected()),
+            Some(false) => break None,
+            None => {}
+        }
+    };
+    // Wipe the picker and give the cursor back.
+    let _ = write!(err, "\x1b[{}F\x1b[J\x1b[?25h", lines);
+    let _ = err.flush();
+    drop(raw);
+    result
+}
+
+/// The picker without key-by-key input: a numbered list, then numbers or names on one line.
+fn multi_select_typed(title: &str, labels: &[String], details: &[String]) -> Option<Vec<usize>> {
+    use std::io::BufRead;
+    if !std::io::stdin().is_terminal() {
+        return None;
+    }
+    line(&format!("{} {}", prefix(), bold(title)));
+    for (i, l) in labels.iter().enumerate() {
+        let d = details.get(i).map(|d| format!("  {}", dim(d))).unwrap_or_default();
+        line(&format!("  {} {}{}", paint("1;36", format!("{:>3})", i + 1)), l, d));
+    }
+    eprint!("{} {} ", prefix(), bold("Numbers or names, separated by spaces or commas (Enter cancels):"));
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    std::io::stdin().lock().read_line(&mut answer).ok()?;
+    let picked = pick_typed(&answer, labels);
+    (!picked.is_empty()).then_some(picked)
+}
+
+/// "1 3, JetBrainsMono" → item indexes (numbers are 1-based; names any case).
+pub fn pick_typed(answer: &str, labels: &[String]) -> Vec<usize> {
+    let mut out = vec![];
+    for w in answer.split(|c: char| c == ',' || c.is_whitespace()).filter(|w| !w.is_empty()) {
+        let hit = match w.parse::<usize>() {
+            Ok(n) if n >= 1 && n <= labels.len() => Some(n - 1),
+            _ => labels.iter().position(|l| l.eq_ignore_ascii_case(w)),
+        };
+        if let Some(i) = hit {
+            if !out.contains(&i) {
+                out.push(i);
+            }
+        }
+    }
+    out
+}
+
 /// Asks for a line of text; Enter keeps `default`. None when there is no answer (or no terminal
 /// and no default).
 pub fn ask(question: &str, default: Option<&str>) -> Option<String> {
@@ -671,6 +1094,46 @@ mod tests {
         assert!(decide_color(&with(&[("DEV_COLOR", "yes")]), true));
         assert!(!decide_color(&with(&[("DEV_COLOR", "yes")]), false));
         assert!(decide_color(&with(&[("DEV_COLOR", "always")]), false));
+    }
+
+    #[test]
+    fn keys_and_picker() {
+        assert_eq!(parse_keys("\x1b[A\x1b[B \r"), vec![Key::Up, Key::Down, Key::Space, Key::Enter]);
+        assert_eq!(parse_keys("\x1b"), vec![Key::Escape]);
+        assert_eq!(parse_keys("ab\x7f\x01\x1b[6~\x1bOA"), vec![Key::Char('a'), Key::Char('b'), Key::Backspace, Key::ToggleAll, Key::PageDown, Key::Up]);
+        let mut p = Picker::new(vec!["FiraCode".into(), "Hack".into(), "JetBrainsMono".into(), "FiraMono".into()]);
+        assert_eq!(p.key(Key::Down, 3), None);
+        assert_eq!(p.key(Key::Space, 3), None);
+        assert_eq!(p.selected(), vec![1]);
+        for c in "fira".chars() {
+            p.key(Key::Char(c), 3);
+        }
+        assert_eq!(p.visible(), vec![0, 3]);
+        p.key(Key::ToggleAll, 3);
+        assert_eq!(p.selected(), vec![0, 1, 3]);
+        p.key(Key::Up, 3);
+        assert_eq!(p.cursor, 1);
+        assert_eq!(p.key(Key::Enter, 3), Some(true));
+        let mut q = Picker::new(vec!["A".into(), "B".into()]);
+        q.key(Key::Down, 2);
+        assert_eq!(q.key(Key::Enter, 2), Some(true));
+        assert_eq!(q.selected(), vec![1]);
+        assert_eq!(Picker::new(vec!["A".into()]).key(Key::Escape, 1), Some(false));
+        // Esc first clears a filter, then cancels; Ctrl+C always cancels.
+        let mut r = Picker::new(vec!["Hack".into(), "Meslo".into()]);
+        r.key(Key::Char('m'), 2);
+        assert_eq!(r.key(Key::Escape, 2), None);
+        assert_eq!(r.filter, "");
+        assert_eq!(r.key(Key::Escape, 2), Some(false));
+        r.key(Key::Char('h'), 2);
+        assert_eq!(r.key(Key::Cancel, 2), Some(false));
+        assert_eq!(parse_keys("\x1b[D\x1b[C\x03"), vec![Key::PageUp, Key::PageDown, Key::Cancel]);
+        assert_eq!(picker_rows(30), 24);
+        assert_eq!(picker_rows(5), 3);
+        assert_eq!(picker_help(false, false), "Type to filter • ↑/↓ select • Space mark • Ctrl+A mark all • Enter install • Esc cancel");
+        assert!(picker_help(true, true).contains("←/→ page • ") && picker_help(true, true).ends_with("Esc clear filter"));
+        let labels: Vec<String> = vec!["Hack".into(), "FiraCode".into(), "Meslo".into()];
+        assert_eq!(pick_typed("3, firacode 1 9 x", &labels), vec![2, 1, 0]);
     }
 
     #[test]

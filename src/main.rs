@@ -3,6 +3,7 @@
 
 mod certs;
 mod config;
+mod fonts;
 mod runtime;
 mod screenshot;
 mod setup;
@@ -21,6 +22,7 @@ use util::*;
 pub const COMMAND_SUMMARY: &[(&str, &str)] = &[
     ("use", "Install a tool (node, java, maven...) and add it to dev.toml"),
     ("add cacert", "Add certificates to installed Javas"),
+    ("add font", "Pick and install Nerd Fonts"),
     ("install", "Install the tools in your config"),
     ("ls", "List installed and active tool versions"),
     ("exec", "Run a command with the tools on PATH"),
@@ -372,6 +374,25 @@ enum AddCmd {
         /// Show the certificates already saved
         #[arg(long, short)]
         list: bool,
+    },
+    /// Install Nerd Fonts (fonts with icons for terminals and editors) for this user: pick them in
+    /// a list with the arrow keys and Space, or name them. Shows the VS Code settings to use them.
+    #[command(
+        visible_alias = "fonts",
+        after_help = "Examples:\n  dev add font                         pick in a list (Space marks, Enter installs)\n  dev add font JetBrainsMono FiraCode\n  dev add font --list"
+    )]
+    Font {
+        /// Font names, such as JetBrainsMono FiraCode (see --list); none opens the list
+        fonts: Vec<String>,
+        /// Show the fonts there are, and which are installed
+        #[arg(long, short)]
+        list: bool,
+        /// Nerd Fonts release, such as v3.4.0 (default: the latest)
+        #[arg(long, short)]
+        release: Option<String>,
+        /// Install again fonts dev already installed
+        #[arg(long, short)]
+        force: bool,
     },
 }
 
@@ -1162,6 +1183,12 @@ fn dispatch(cli: Cli) -> Res<i32> {
         }
         Cmd::Workspace(args) => workspace::run(args),
         Cmd::Setup(args) => setup::run(args),
+        Cmd::Add { what: AddCmd::Font { fonts, list, release, force } } => {
+            if list {
+                return fonts::list(release.as_deref());
+            }
+            fonts::add(&fonts, release.as_deref(), force, quiet)
+        }
         Cmd::Add { what: AddCmd::Cacert { path, versions, all, list } } => {
             if list {
                 return certs::list();

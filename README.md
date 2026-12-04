@@ -198,6 +198,13 @@ Adiciona certificados (`.crt`, `.cer`, `.pem`, `.der`) ao `cacerts` dos Javas in
 `dev add cacert C:/certs 8,11,17`. `-a, --all` em todos; `-l, --list` mostra os guardados.
 Detalhes em [Certificados no Java](#certificados-no-java-dev-add-cacert).
 
+#### `dev add font [FONTES]...` (atalho `fonts`)
+Instala [Nerd Fonts](https://www.nerdfonts.com) (fontes com ícones para terminal e editor) só para o seu
+usuário. Sem nomes abre uma lista para escolher várias; com nomes instala direto:
+`dev add font JetBrainsMono FiraCode`. `-l, --list` mostra as fontes e quais já estão instaladas;
+`-r, --release v3.4.0` usa outra versão; `-f, --force` instala de novo.
+Detalhes em [Fontes Nerd Fonts](#fontes-nerd-fonts-dev-add-font).
+
 ### Execução e ambiente
 
 #### `dev exec [FERRAMENTA@VERSÃO]... -- COMANDO` (atalho `x`)
@@ -431,6 +438,57 @@ dev add cacert --list                 # o que já foi guardado
 - Usa o `keytool` do próprio Java e a senha padrão `changeit` (mude com `DEV_CACERTS_PASSWORD`).
   Funciona com Java 8 (`jre/lib/security/cacerts`) e 9+ (`lib/security/cacerts`).
 
+## Fontes Nerd Fonts (`dev add font`)
+
+`dev add font` busca a lista de fontes da última versão do Nerd Fonts (no GitHub) e mostra uma lista
+para navegar no terminal:
+
+```text
+dev Nerd Fonts v3.5.1 — choose the fonts to install (2 marked)
+  Filter: mono
+  ↑ more above
+ > ◉ JetBrainsMono  128 MB ✔ installed
+   ○ SpaceMono  9 MB
+   ◉ UbuntuMono  12 MB
+  ↓ more below
+  Type to filter • ↑/↓ select • ←/→ page • Space mark • Ctrl+A mark all • Enter install • Esc clear filter
+```
+
+- **↑/↓** movem; **←/→** (ou PgUp/PgDn) trocam de página; **Home/End** vão ao começo/fim; **Espaço**
+  marca/desmarca; **Ctrl+A** marca todas as que aparecem; **digitar** filtra pelo nome; **Enter** instala
+  as marcadas (sem nenhuma marcada, instala a que está selecionada); **Esc** limpa o filtro (ou, sem
+  filtro, cancela); **Ctrl+C** cancela. A lista usa a altura do terminal (linhas − 6), como no mise.
+- Sem terminal com teclas (por exemplo dentro de um script), o dev mostra a lista numerada e pede os
+  números ou nomes separados por espaço ou vírgula.
+- Os nomes podem ser parciais e sem diferença de maiúsculas: `dev add font jetbrains "fira code"`.
+
+**Onde ficam** (não precisa de administrador):
+
+| Sistema | Pasta | Além disso |
+|---|---|---|
+| Windows | `%LOCALAPPDATA%\Microsoft\Windows\Fonts` | cada fonte entra em `HKCU\...\Windows NT\CurrentVersion\Fonts` e já é carregada, e os programas abertos são avisados |
+| macOS | `~/Library/Fonts` | |
+| Linux | `~/.local/share/fonts/NerdFonts` | roda `fc-cache -f` |
+
+Cada fonte vem em três variações: `<Nome> Nerd Font` (para o editor), `<Nome> Nerd Font Mono` (ícones
+do tamanho de uma letra, melhor para o terminal) e `<Nome> Nerd Font Propo`. O dev lê o nome de verdade
+de dentro dos arquivos (algumas mudam de nome: `CascadiaCode` vira `CaskaydiaCove Nerd Font`) e, no fim,
+mostra como usar no VS Code:
+
+```jsonc
+// %APPDATA%\Code\User\settings.json  (Ctrl+Shift+P → "Preferences: Open User Settings (JSON)")
+{
+  "editor.fontFamily": "'JetBrainsMono Nerd Font', Consolas, 'Courier New', monospace",
+  "editor.fontLigatures": true,
+  "terminal.integrated.fontFamily": "'JetBrainsMono Nerd Font Mono'"
+}
+```
+
+No macOS o arquivo fica em `~/Library/Application Support/Code/User/settings.json` e no Linux em
+`~/.config/Code/User/settings.json`; as fontes de reserva mudam para as padrão de cada sistema.
+Reabra o VS Code se a fonte ainda não aparecer. Fontes que um programa está usando no Windows não
+podem ser trocadas: feche o programa e rode com `--force`.
+
 ## Python
 
 ```sh
@@ -506,6 +564,8 @@ keep = [".env", ".env.*", "*.local.*", "*.local", ".idea", ".vscode"]
 | `DEV_UNICODE=0\|1` | força símbolos simples ou os símbolos ✔ ◜◠◝ |
 | `COLUMNS` | largura do terminal usada para cortar a linha da animação |
 | `DEV_VSCODE` | caminho do VS Code para `dev ws code` |
+| `DEV_FONTS_DIR` | pasta onde `dev add font` coloca as fontes (e então não registra no sistema) |
+| `LINES` | altura do terminal usada pela lista de escolha |
 | `DEV_WS_OPEN_CODE=ask\|always\|never` | depois de clonar: perguntar (padrão), sempre abrir ou nunca oferecer o VS Code |
 | `DEV_WORKSPACE` | pasta do workspace |
 | `DEV_WORKSPACE_AUTO_CLEAN=0\|1` | desliga/liga a limpeza automática |

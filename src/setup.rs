@@ -347,7 +347,7 @@ fn powershell_program() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("powershell.exe"))
 }
 
-fn powershell(script: &str, value: &str) -> Res<String> {
+pub(crate) fn powershell(script: &str, value: &str) -> Res<String> {
     let out = std::process::Command::new(powershell_program())
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
         .env("DEV_VALUE", value)
